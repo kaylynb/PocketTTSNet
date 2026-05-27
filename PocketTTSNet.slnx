@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="PocketTTSNet.Tests/PocketTTSNet.Tests.csproj" />
+  <Project Path="PocketTTSNet/PocketTTSNet.csproj" />
+  <Project Path="PocketTTSNet.Cli/PocketTTSNet.Cli.csproj" />
+  <Project Path="PocketTTSNet.Audio/PocketTTSNet.Audio.csproj" />
+  <Project Path="PocketTTSNet.Benchmarks/PocketTTSNet.Benchmarks.csproj" />
+  <Project Path="PocketTTSNet.Api/PocketTTSNet.Api.csproj" />
+</Solution>

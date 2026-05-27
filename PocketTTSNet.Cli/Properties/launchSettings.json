@@ -1,0 +1,9 @@
+{
+  "profiles": {
+    "PocketTTSNet.Cli": {
+      "commandName": "Project",
+      "commandLineArgs": "generate --text \"Unfortunately, given the connection of the alloy with the Overlord's Edict of Storms, the blood will need to come from a ruler. Royal blood. Enough to fill a tub. And what with Kyros' forces reaping the Tiers of their rulers, it's a component in short supply.\" --voice reference_sample.wav --seed 42",
+      "workingDirectory": "../"
+    }
+  }
+}
