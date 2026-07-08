@@ -28,9 +28,15 @@ public static class SafeTensorsVoiceWriter
 		ArgumentNullException.ThrowIfNull(flowLmStateManifest);
 
 		var tensors = new Dictionary<string, SafeTensorData>();
+		// Use Clone() to materialize the effective (post-run) state into the clone's buffers:
+		// after a conditioning pass the live state lives in _lastResults OrtValues, while the
+		// source's _stateBuffers are still manifest-initialized (NaN/empty). Clone's first run
+		// is fed by its buffers, so reading the clone guarantees the on-disk serialisation sees
+		// the populated voice state, not the sentinel fills.
+		using var materialized = state.Clone();
 		foreach (var entry in flowLmStateManifest)
 		{
-			var (dtype, bytes) = ReadStateBuffer(state, entry);
+			var (dtype, bytes) = ReadStateBuffer(materialized, entry);
 			if (bytes == null)
 				continue;
 

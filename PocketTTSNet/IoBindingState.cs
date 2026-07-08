@@ -189,7 +189,21 @@ public sealed class IoBindingState : IDisposable
 		return results;
 	}
 
-	/// <summary>Deep-clone all state buffers into a new <see cref="IoBindingState"/> bound to the same session. Safe for per-request use from a cached voice state.</summary>
+	/// <summary>
+	/// Deep-clone the current <b>effective</b> state into a new
+	/// <see cref="IoBindingState"/> bound to the same session. Safe for per-request use from
+	/// a cached voice state.
+	/// </summary>
+	/// <remarks>
+	/// The "effective" state after at least one <see cref="Run"/> call lives in
+	/// <see cref="_lastResults"/> (the <see cref="OrtValue"/> outputs of the previous run),
+	/// <i>not</i> in <see cref="_stateBuffers"/> (which remain at the manifest's initial NaN/
+	/// zeros/empty fill until the first run). So <see cref="Clone"/> must materialize those
+	/// output OrtValues into the clone's buffers, re-shaping each buffer to match the output's
+	/// actual (possibly dynamic) shape — e.g. <c>current_end</c> grows from <c>[0]</c> to
+	/// <c>[N]</c> as the cache fills. The clone starts with <c>_lastResults = null</c>, so its
+	/// first run uses the just-populated buffers — reproducing the source's live state.
+	/// </remarks>
 	public IoBindingState Clone()
 	{
 		if (_orderedEntries.Count == 0)
@@ -199,17 +213,78 @@ public sealed class IoBindingState : IDisposable
 
 		var clone = new IoBindingState(_session, _orderedEntries);
 
-		// Overwrite the freshly-filled buffers with deep copies of the current ones.
-		// We copy the underlying managed arrays (NOT the OrtValues themselves — those are
-		// recreated by OrtValueBuffer when Value is next accessed).
-		foreach (var entry in _orderedEntries)
+		if (_lastResults != null)
 		{
-			var srcBuf = _stateBuffers[entry.InputName];
-			var dstBuf = clone._stateBuffers[entry.InputName];
-			CopyBufferContents(srcBuf, dstBuf, entry);
+			// Effective state lives in the last run's OrtValue outputs: read each state output
+			// into the clone's buffers, allocating/re-shaping the buffer to the output's shape.
+			for (var i = 0; i < _stateInputNames.Count; ++i)
+			{
+				var srcOrt = _lastResults[_lastOutputCount + i];
+				var iname = _stateInputNames[i];
+				var entry = _stateEntries[iname];
+				MaterializeOrtValueInto(clone._stateBuffers[iname], entry, srcOrt);
+			}
+		}
+		else
+		{
+			// No run yet — deep-copy the (still manifest-initialized) buffers directly.
+			foreach (var entry in _orderedEntries)
+			{
+				var srcBuf = _stateBuffers[entry.InputName];
+				var dstBuf = clone._stateBuffers[entry.InputName];
+				CopyBufferContents(srcBuf, dstBuf, entry);
+			}
 		}
 
 		return clone;
+	}
+
+	/// <summary>
+	/// Read <paramref name="srcOrt">'s shape + flat data and write it into <paramref name="dstBuf"/>,
+	/// re-shaping the buffer to match the source's actual (post-run) shape.
+	/// </summary>
+	private static void MaterializeOrtValueInto(IOrtValueBuffer dstBuf, StateEntry entry, OrtValue srcOrt)
+	{
+		var info = srcOrt.GetTensorTypeAndShape();
+		var shape = info.Shape;
+		// Symbolic -1 shouldn't appear in post-run output shapes; treat it as 0 defensively.
+		var longShape = shape.Select(d => d == -1 ? 0L : (long)d).ToArray();
+
+		switch (entry.ElementType)
+		{
+			case TensorElementType.Float:
+			{
+				var fbuf = (OrtValueBuffer<float>)dstBuf;
+				fbuf.UpdateShape(longShape, exactSize: true);
+				srcOrt.GetTensorDataAsSpan<float>().CopyTo(fbuf.Buffer);
+				return;
+			}
+			case TensorElementType.Float16:
+			{
+				var hbuf = (OrtValueBuffer<Half>)dstBuf;
+				hbuf.UpdateShape(longShape, exactSize: true);
+				srcOrt.GetTensorDataAsSpan<Half>().CopyTo(hbuf.Buffer);
+				return;
+			}
+			case TensorElementType.Int64:
+			{
+				var ibuf = (OrtValueBuffer<long>)dstBuf;
+				ibuf.UpdateShape(longShape, exactSize: true);
+				srcOrt.GetTensorDataAsSpan<long>().CopyTo(ibuf.Buffer);
+				return;
+			}
+			case TensorElementType.Bool:
+			{
+				var bbuf = (OrtValueBuffer<bool>)dstBuf;
+				bbuf.UpdateShape(longShape, exactSize: true);
+				srcOrt.GetTensorDataAsSpan<bool>().CopyTo(bbuf.Buffer);
+				return;
+			}
+			default:
+				throw new NotSupportedException(
+					$"Clone() materialization: dtype {entry.Dtype} for {entry.InputName} not supported."
+				);
+		}
 	}
 
 	private static void CopyBufferContents(IOrtValueBuffer src, IOrtValueBuffer dst, StateEntry entry)
