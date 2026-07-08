@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.ML.OnnxRuntime.Tensors;
+using PocketTTSNet;
 using PocketTTSNet.Audio;
-using PocketTTSNet.Util;
 
 namespace PocketTTSNet.Cli;
 
@@ -26,57 +27,38 @@ public sealed class PocketTtsApp : IDisposable
 	private TtsEngine Engine =>
 		_engine ??= new TtsEngine(_config, logger: _loggerFactory.CreateLogger<TtsEngine>());
 
+	public void SetAudioLoader() => Engine.SetAudioLoader(path => AudioIo.LoadAndResample(path));
+
 	/// <summary>
-	/// Load voice embeddings from a .voice cache file or generate from audio file.
+	/// Load a voice from a predefined name, a <c>.safetensors</c> path, or an audio file
+	/// (live-encode). Caller owns the returned state; dispose after generation completes.
 	/// </summary>
-	private float[] LoadVoiceEmbeddings(string voicePath)
+	public IoBindingState LoadVoice(string voiceSpec)
 	{
-		if (voicePath.EndsWith(".voice", StringComparison.OrdinalIgnoreCase))
-		{
-			_logger.LogInformation("Loading cached voice from {Path}...", voicePath);
-			return VoiceState.Load(voicePath).Embeddings;
-		}
-
-		_logger.LogInformation("Extracting embeddings from {Path}...", voicePath);
-		var audio = AudioIo.LoadAndResample(voicePath);
-		return Engine.EncodeVoice(audio);
-	}
-
-	private async IAsyncEnumerable<float[]> GenerateStream(
-		string text,
-		string voicePath,
-		int? seed = null,
-		int maxFrames = 500
-	)
-	{
-		ArgumentException.ThrowIfNullOrWhiteSpace(text);
-		ArgumentException.ThrowIfNullOrWhiteSpace(voicePath);
-
-		_logger.LogInformation("Generating (streaming)...");
-		var voiceEmbeddings = LoadVoiceEmbeddings(voicePath);
-
-		await foreach (var chunk in Engine.Generate(text, voiceEmbeddings, maxFrames, seed))
-		{
-			yield return chunk;
-		}
+		ArgumentException.ThrowIfNullOrWhiteSpace(voiceSpec);
+		// Ensure the audio loader is wired so the live-encode path can decode WAV files. This
+		// is idempotent — repeated calls just overwrite the delegate.
+		SetAudioLoader();
+		_logger.LogInformation("Loading voice '{Voice}' (language={Lang})...", voiceSpec, _config.Language);
+		return Engine.VoiceLoader.Load(voiceSpec);
 	}
 
 	public async Task GenerateToFile(
 		string text,
-		string voicePath,
+		IoBindingState voiceState,
 		string outputPath,
 		int? seed = null,
 		int maxFrames = 500
 	)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(text);
-		ArgumentException.ThrowIfNullOrWhiteSpace(voicePath);
 		ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+		ArgumentNullException.ThrowIfNull(voiceState);
 
-		_logger.LogInformation("PocketTts v1.0 - GenerateToFile");
-		_logger.LogInformation("Models: {ModelRoot}", _config.ModelRoot);
+		_logger.LogInformation("PocketTts v2 - GenerateToFile");
+		_logger.LogInformation("Bundle: {BundlePath}", _config.BundlePath ?? _config.ModelRoot);
+		_logger.LogInformation("Language: {Lang} Precision: {Precision}", _config.Language, _config.Precision);
 		_logger.LogInformation("Input Text: \"{Text}\"", text);
-		_logger.LogInformation("Voice: {VoicePath}", voicePath);
 		_logger.LogInformation("Generating (streaming to file)...");
 
 		var sw = Stopwatch.StartNew();
@@ -84,7 +66,7 @@ public sealed class PocketTtsApp : IDisposable
 
 		async IAsyncEnumerable<float[]> CountingStream()
 		{
-			await foreach (var chunk in GenerateStream(text, voicePath, seed, maxFrames))
+			await foreach (var chunk in Engine.Generate(text, voiceState, maxFrames, seed))
 			{
 				sampleCount += chunk.Length;
 				yield return chunk;
@@ -102,24 +84,24 @@ public sealed class PocketTtsApp : IDisposable
 		_logger.LogInformation("Saved to {OutputPath}", outputPath);
 	}
 
+	/// <summary>
+	/// Live-encode <paramref name="inputAudioPath"/> into a complete v2 voice prompt state
+	/// (post-conditioning KV cache) and persist it to a <c>.safetensors</c> file at
+	/// <paramref name="outputVoicePath"/>. The output is consumable by <see cref="LoadVoice"/>
+	/// via the <c>.safetensors</c> path.
+	/// </summary>
 	public void ExportVoice(string inputAudioPath, string outputVoicePath)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(inputAudioPath);
 		ArgumentException.ThrowIfNullOrWhiteSpace(outputVoicePath);
 
-		_logger.LogInformation("Extracting embeddings from {Path}...", inputAudioPath);
+		SetAudioLoader();
+		_logger.LogInformation("Live-encoding voice from {Input}...", inputAudioPath);
 		var audio = AudioIo.LoadAndResample(inputAudioPath);
-		var embeddings = Engine.EncodeVoice(audio);
+		using var voiceState = Engine.VoiceLoader.LiveEncodeFromSamples(audio);
 
-		var frames = embeddings.Length / ModelConstants.EmbeddingDim;
-		var state = new VoiceState(embeddings, frames);
-		state.Save(outputVoicePath);
-
-		_logger.LogInformation(
-			"Voice exported successfully to {OutputPath} ({Frames} frames).",
-			outputVoicePath,
-			frames
-		);
+		SafeTensorsVoiceWriter.Write(outputVoicePath, voiceState, _config.FlowLmStateManifest);
+		_logger.LogInformation("Voice exported to {Path}", outputVoicePath);
 	}
 
 	public void Dispose()

@@ -2,57 +2,44 @@ using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
 using PocketTTSNet;
 using PocketTTSNet.Audio;
-using PocketTTSNet.Util;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Configure PocketTTSNet Config
+// PocketTtsConfig: read TtsSettings section, then bundle-dir override either from the section
+// or from POCKETTTS_BUNDLE_DIR so containerized deployments can set one env var.
 var config = new PocketTtsConfig();
 builder.Configuration.GetSection("TtsSettings").Bind(config);
-var maxFrames = builder.Configuration.GetValue("TtsSettings:MaxFrames", 500);
-
-// Retrieve voices directory
-var voicesDir = builder.Configuration.GetValue<string>("VoicesDirectory") ?? "voices";
-if (!Directory.Exists(voicesDir))
+var bundleDir =
+	builder.Configuration["TtsSettings:BundleDir"]
+	?? Environment.GetEnvironmentVariable("POCKETTTS_BUNDLE_DIR");
+if (!string.IsNullOrEmpty(bundleDir))
 {
-	Directory.CreateDirectory(voicesDir);
+	config.BundleRoot = Path.GetFullPath(bundleDir);
+	config.VoiceRoot = config.BundleRoot;
 }
+config.Validate();
+var maxFrames = builder.Configuration.GetValue("TtsSettings:MaxFrames", 500);
 
 builder.Services.AddOpenApi();
 
-// Add TtsEngine as a Singleton
 builder.Services.AddSingleton(config);
 builder.Services.AddSingleton<TtsEngine>(sp =>
 {
 	var cfg = sp.GetRequiredService<PocketTtsConfig>();
 	var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
-	return new TtsEngine(cfg, loggerFactory.CreateLogger<TtsEngine>());
+	var engine = new TtsEngine(cfg, loggerFactory.CreateLogger<TtsEngine>());
+	engine.SetAudioLoader(path => AudioIo.LoadAndResample(path));
+	return engine;
 });
 
 // Add Concurrency Semaphore
-var maxConcurrentGenerations = builder.Configuration.GetValue(
-	"TtsSettings:MaxConcurrentGenerations",
-	2
-);
+var maxConcurrentGenerations = builder.Configuration.GetValue("TtsSettings:MaxConcurrentGenerations", 2);
 builder.Services.AddSingleton<SemaphoreSlim>(_ => new SemaphoreSlim(maxConcurrentGenerations));
 
-// Load voices into memory cache on startup
-var voiceCache = new ConcurrentDictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
-foreach (var voiceFile in Directory.GetFiles(voicesDir, "*.voice"))
-{
-	var voiceName = Path.GetFileNameWithoutExtension(voiceFile);
-	try
-	{
-		var voiceState = VoiceState.Load(voiceFile);
-		voiceCache[voiceName] = voiceState.Embeddings;
-	}
-	catch (Exception ex)
-	{
-		Console.WriteLine($"Failed to load voice file {voiceFile}: {ex.Message}");
-	}
-}
-
-// Register the voice cache as a singleton
+// Per-(language, voiceSpec) voice-state cache, populated on startup from .safetensors files
+// under the bundle Root's `languages/<language>/embeddings/` directory, plus on-demand for
+// unspecified specs (cloned per request then generated).
+var voiceCache = new ConcurrentDictionary<string, IoBindingState>(StringComparer.OrdinalIgnoreCase);
 builder.Services.AddSingleton(voiceCache);
 
 var app = builder.Build();
@@ -63,14 +50,32 @@ app.UseSwaggerUI(options =>
 	options.SwaggerEndpoint("/openapi/v1.json", "PocketTTSNet API");
 });
 
-// Warm up engine on startup
-var _ = app.Services.GetRequiredService<TtsEngine>();
-
-app.MapGet("/api/health", () => Results.Ok(new { Status = "Healthy" }));
+// Preload predefined voices (alba, azelma, ...) when their .safetensors files are present
+// under the bundle's `languages/<language>/embeddings/` subtree. Missing files produce a
+// warning that the user needs to download them from HF kyutai/pocket-tts.
+var engineForPriming = app.Services.GetRequiredService<TtsEngine>();
+foreach (var voiceName in config.PredefinedVoices)
+{
+	try
+	{
+		var state = engineForPriming.VoiceLoader.Load(voiceName);
+		if (voiceCache.TryAdd(voiceName, state))
+			continue;
+		state.Dispose();
+	}
+	catch (FileNotFoundException ex)
+	{
+		Console.WriteLine($"[voice-cache] Could not preload '{voiceName}': {ex.Message.Split('\n')[0]}");
+	}
+	catch (Exception ex)
+	{
+		Console.WriteLine($"[voice-cache] Failed to preload '{voiceName}': {ex.Message}");
+	}
+}
 
 app.MapGet(
 	"/api/voices",
-	(ConcurrentDictionary<string, float[]> cache) =>
+	(ConcurrentDictionary<string, IoBindingState> cache) =>
 		Results.Ok(new { Voices = cache.Keys.ToList() })
 );
 
@@ -81,9 +86,7 @@ async Task<IResult> HandleSpeechGeneration(
 )
 {
 	if (string.IsNullOrWhiteSpace(req.Input) || string.IsNullOrWhiteSpace(req.Voice))
-	{
 		return Results.BadRequest(new { Error = "Input and voice parameters are required." });
-	}
 
 	if (!Enum.TryParse<AudioFormat>(req.ResponseFormat, ignoreCase: true, out var format))
 	{
@@ -96,19 +99,37 @@ async Task<IResult> HandleSpeechGeneration(
 	}
 
 	if (req.Speed != 1.0f)
-	{
 		return Results.BadRequest(new { Error = "Only a speed of 1.0 is supported." });
-	}
 
-	var cache = context.RequestServices.GetRequiredService<ConcurrentDictionary<string, float[]>>();
-
-	if (!cache.TryGetValue(req.Voice, out float[]? embeddings))
-	{
-		return Results.NotFound(new { Error = $"Voice '{req.Voice}' not found." });
-	}
-
+	var cache = context.RequestServices.GetRequiredService<ConcurrentDictionary<string, IoBindingState>>();
 	var engine = context.RequestServices.GetRequiredService<TtsEngine>();
 	var semaphore = context.RequestServices.GetRequiredService<SemaphoreSlim>();
+
+	// Resolve cache entry, populating it on first request (lazy live-encode / safetensors load).
+	IoBindingState baseState;
+	if (!cache.TryGetValue(req.Voice, out baseState!))
+	{
+		try
+		{
+			baseState = engine.VoiceLoader.Load(req.Voice);
+		}
+		catch (Exception ex)
+		{
+			return Results.NotFound(new { Error = ex.Message });
+		}
+
+		// Race-to-add; dispose the loser (keeps the cache stable).
+		if (cache.TryAdd(req.Voice, baseState))
+		{
+			// Owned by cache now.
+		}
+		else
+		{
+			baseState.Dispose();
+			if (!cache.TryGetValue(req.Voice, out baseState!))
+				return Results.NotFound(new { Error = $"Voice '{req.Voice}' failed to load." });
+		}
+	}
 
 	var encoder = AudioIo.CreateEncoder(format);
 	context.Response.Headers.Append("Content-Type", encoder.ContentType);
@@ -116,16 +137,15 @@ async Task<IResult> HandleSpeechGeneration(
 	await semaphore.WaitAsync(ct);
 	try
 	{
-		var chunks = engine.Generate(req.Input, embeddings, maxFrames, null, ct);
+		// Clone per request so parallel generations don't share mutable KV cache state.
+		using var chunkState = baseState.Clone();
+		var chunks = engine.Generate(req.Input, chunkState, maxFrames, null, ct);
 
 		try
 		{
 			await encoder.EncodeAsync(chunks, context.Response.Body, ct);
 		}
-		catch (OperationCanceledException)
-		{
-			// Client disconnected
-		}
+		catch (OperationCanceledException) { }
 	}
 	finally
 	{

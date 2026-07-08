@@ -5,7 +5,6 @@ namespace PocketTTSNet.Cli;
 
 class Program
 {
-	// Shared options
 	static readonly Option<string> TextOption = new("--text")
 	{
 		Description = "Text to synthesize",
@@ -14,21 +13,44 @@ class Program
 
 	static readonly Option<string> VoiceOption = new("--voice")
 	{
-		Description = "Path to voice prompt WAV or cached .voice file",
+		Description =
+			"Voice to use: a predefined name (e.g. 'alba'), a .safetensors path, "
+			+ "or a WAV/audio path to live-encode",
 		Required = true,
 	};
 
-	static readonly Option<string?> ModelDirOption = new("--model-dir")
+	static readonly Option<string?> BundleDirOption = new("--bundle-dir")
 	{
-		Description = "Path to model directory",
+		Description =
+			"Directory containing per-language v2 ONNX bundles (with onnx/<language>/bundle.json). "
+			+ "Defaults to the kyutai layout under the bundled models, "
+			+ "or set POCKETTTS_BUNDLE_DIR.",
+	};
+
+	static readonly Option<string> LanguageOption = new("--language")
+	{
+		Description = "Bundle/language to load (default 'english' → 'english_2026-04')",
+		DefaultValueFactory = _ => "english",
+	};
+
+	static readonly Option<string> PrecisionOption = new("--precision")
+	{
+		Description = "Model precision to load when available ('int8' or 'fp32')",
+		DefaultValueFactory = _ => "int8",
 	};
 
 	static readonly Option<int?> SeedOption = new("--seed") { Description = "Random seed" };
 
 	static readonly Option<float> TemperatureOption = new("--temperature")
 	{
-		Description = "Generation temperature",
+		Description = "Sampling temperature",
 		DefaultValueFactory = _ => 0.7f,
+	};
+
+	static readonly Option<int> LsdStepsOption = new("--lsd-steps")
+	{
+		Description = "Flow integration sub-steps",
+		DefaultValueFactory = _ => 1,
 	};
 
 	static readonly Option<string> OutputOption = new("--output")
@@ -39,21 +61,38 @@ class Program
 
 	static readonly Option<string> InputAudioOption = new("--input")
 	{
-		Description = "Path to input audio file",
+		Description = "Path to input audio file (for export-voice)",
 		Required = true,
 	};
 
 	static readonly Option<string> OutputVoiceOption = new("--output")
 	{
-		Description = "Path to output .voice file",
+		Description = "Path to output .safetensors voice file (for export-voice)",
 		Required = true,
 	};
 
-	static PocketTtsConfig CreateConfig(string? modelDir, float temperature = 0.7f)
+	static PocketTtsConfig CreateConfig(
+		string? bundleDir,
+		string language,
+		string precision,
+		float temperature = 0.7f,
+		int lsdSteps = 1
+	)
 	{
-		var config = new PocketTtsConfig { Temperature = temperature };
-		if (modelDir != null)
-			config.ModelRoot = Path.GetFullPath(modelDir);
+		bundleDir ??= Environment.GetEnvironmentVariable("POCKETTTS_BUNDLE_DIR");
+		var config = new PocketTtsConfig
+		{
+			Temperature = temperature,
+			LsdSteps = lsdSteps,
+			Precision = precision,
+			Language = language,
+		};
+		if (!string.IsNullOrEmpty(bundleDir))
+		{
+			config.BundleRoot = Path.GetFullPath(bundleDir);
+			// VoiceRoot defaults to BundleRoot; mirrors HF kyutai/pocket-tts layout when mirrored.
+			config.VoiceRoot = config.BundleRoot;
+		}
 		return config;
 	}
 
@@ -68,7 +107,7 @@ class Program
 		}
 		catch (Exception ex)
 		{
-			Console.WriteLine($"[ERROR] {ex.Message}");
+			Console.Error.WriteLine($"[ERROR] {ex.Message}");
 			Environment.Exit(1);
 		}
 	}
@@ -81,14 +120,14 @@ class Program
 		}
 		catch (Exception ex)
 		{
-			Console.WriteLine($"[ERROR] {ex.Message}");
+			Console.Error.WriteLine($"[ERROR] {ex.Message}");
 			Environment.Exit(1);
 		}
 	}
 
 	static async Task<int> Main(string[] args)
 	{
-		var rootCommand = new RootCommand("PocketTts - Lightweight TTS CLI");
+		var rootCommand = new RootCommand("PocketTts v2 - ONNX CLI");
 
 		// --- Generate Command ---
 		var generateCommand = new Command("generate", "Generate speech from text")
@@ -96,8 +135,11 @@ class Program
 			TextOption,
 			VoiceOption,
 			OutputOption,
-			ModelDirOption,
+			BundleDirOption,
+			LanguageOption,
+			PrecisionOption,
 			TemperatureOption,
+			LsdStepsOption,
 			SeedOption,
 		};
 
@@ -105,15 +147,18 @@ class Program
 			RunWithErrorHandlingAsync(async () =>
 			{
 				var config = CreateConfig(
-					parseResult.GetValue(ModelDirOption),
-					parseResult.GetValue(TemperatureOption)
+					parseResult.GetValue(BundleDirOption),
+					parseResult.GetValue(LanguageOption)!,
+					parseResult.GetValue(PrecisionOption)!,
+					parseResult.GetValue(TemperatureOption),
+					parseResult.GetValue(LsdStepsOption)
 				);
 				using var loggerFactory = CreateLoggerFactory();
 				using var app = new PocketTtsApp(config, loggerFactory);
-
+				using var voiceState = app.LoadVoice(parseResult.GetValue(VoiceOption)!);
 				await app.GenerateToFile(
 					parseResult.GetValue(TextOption)!,
-					parseResult.GetValue(VoiceOption)!,
+					voiceState,
 					parseResult.GetValue(OutputOption)!,
 					parseResult.GetValue(SeedOption)
 				);
@@ -121,20 +166,25 @@ class Program
 		);
 
 		// --- Export-Voice Command ---
-		var exportCommand = new Command("export-voice", "Export a WAV file to a cached .voice file")
+		var exportCommand = new Command("export-voice", "Live-encode an audio reference into a .safetensors voice file")
 		{
 			InputAudioOption,
 			OutputVoiceOption,
-			ModelDirOption,
+			BundleDirOption,
+			LanguageOption,
+			PrecisionOption,
 		};
 
 		exportCommand.SetAction(parseResult =>
 			RunWithErrorHandling(() =>
 			{
-				var config = CreateConfig(parseResult.GetValue(ModelDirOption));
+				var config = CreateConfig(
+					parseResult.GetValue(BundleDirOption),
+					parseResult.GetValue(LanguageOption)!,
+					parseResult.GetValue(PrecisionOption)!
+				);
 				using var loggerFactory = CreateLoggerFactory();
 				using var app = new PocketTtsApp(config, loggerFactory);
-
 				app.ExportVoice(
 					parseResult.GetValue(InputAudioOption)!,
 					parseResult.GetValue(OutputVoiceOption)!

@@ -8,14 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="..\PocketTTSNet\PocketTTSNet.csproj" />
     <ProjectReference Include="..\PocketTTSNet.Audio\PocketTTSNet.Audio.csproj" />
-    <ProjectReference Include="..\PocketTTSNet.Util\PocketTTSNet.Util.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Include="..\models\**">
-      <Link>models\%(RecursiveDir)%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
   </ItemGroup>
 
   <ItemGroup>
