@@ -129,6 +129,23 @@ public sealed class TtsEngine : IDisposable
 		var actualSeed = seed ?? Random.Shared.Next();
 		_logger.LogInformation("Generating with seed {Seed}", actualSeed);
 
+		// Per-chunk frames_after_eos heuristic mirroring pocket_tts_onnx.py:
+		//   guess = words <= 4 ? 3 : 1
+		//   effective_frames_after_eos = model_recommended ?? (guess + 2)
+		// The manifest-recommended path is handled inside the runner; here we provide
+		// the guess+2 fallback when no explicit / manifest value applies.
+		int? framesAfterEos = null;
+		if (_config.ModelRecommendedFramesAfterEos is null)
+		{
+			var chunkText = Tokenizer.Decode(tokens);
+			var wordCount = chunkText.Split(
+				[' '],
+				StringSplitOptions.RemoveEmptyEntries
+			).Length;
+			var guess = wordCount <= 4 ? 3 : 1;
+			framesAfterEos = guess + 2;
+		}
+
 		using var runner = new FlowLmRunner(
 			FlowMain,
 			FlowStep,
@@ -136,7 +153,7 @@ public sealed class TtsEngine : IDisposable
 			_config,
 			actualSeed
 		);
-		using var mimiRunner = new MimiRunner(MimiDecoder);
+		using var mimiRunner = new MimiRunner(MimiDecoder, _config);
 
 		using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
@@ -159,6 +176,7 @@ public sealed class TtsEngine : IDisposable
 							tokens,
 							voiceEmbeddings,
 							maxFrames,
+							framesAfterEos,
 							linkedCts.Token
 						)
 					)

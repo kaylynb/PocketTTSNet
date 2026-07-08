@@ -27,10 +27,18 @@ public sealed class FlowLmRunner(
 	private readonly OrtValueBuffer<float> _tBuffer = new();
 	private readonly OrtValueBuffer<float> _xBuffer = new();
 
+	/// <summary>
+	/// Token-constants pulled from the active bundle (or sensible v1 fallbacks when no bundle).
+	/// </summary>
+	private int LatentDim => config.LatentDim;
+
+	private int ConditioningDim => config.ConditioningDim;
+
 	public IEnumerable<float[]> GenerateLatents(
 		long[] tokenIds,
 		float[] voiceEmbeddings,
 		int maxFrames,
+		int? framesAfterEos = null,
 		CancellationToken cancellationToken = default
 	)
 	{
@@ -38,14 +46,11 @@ public sealed class FlowLmRunner(
 
 		if (voiceEmbeddings.Length > 0)
 		{
+			var preparedVoice = PrepareVoiceEmbeddings(voiceEmbeddings);
 			FeedConditioning(
 				new DenseTensor<float>(
-					voiceEmbeddings,
-					[
-						1,
-						voiceEmbeddings.Length / ModelConstants.EmbeddingDim,
-						ModelConstants.EmbeddingDim,
-					]
+					preparedVoice,
+					[1, preparedVoice.Length / ConditioningDim, ConditioningDim]
 				),
 				state
 			);
@@ -57,7 +62,7 @@ public sealed class FlowLmRunner(
 			FeedConditioning(embeddings[0].AsTensor<float>(), state);
 		}
 
-		var currLatent = new float[ModelConstants.LatentDim];
+		var currLatent = new float[LatentDim];
 		Array.Fill(currLatent, float.NaN);
 
 		int? eosStep = null;
@@ -65,39 +70,92 @@ public sealed class FlowLmRunner(
 		// Pre-allocate pools
 		InitBufferPools();
 
+		var effectiveMaxFrames =
+			maxFrames > 0 ? maxFrames : EstimateMaxFrames(tokenIds.Length);
+		var effectiveFramesAfterEos = ResolveFramesAfterEos(framesAfterEos);
+
 		// Pre-generate noise for all frames
-		var totalNoiseCount = maxFrames * ModelConstants.LatentDim;
+		var totalNoiseCount = effectiveMaxFrames * LatentDim;
 		var allNoise = new float[totalNoiseCount];
 		PreGenerateNoise(allNoise, config.Temperature);
 
-		for (var step = 0; step < maxFrames; ++step)
+		for (var step = 0; step < effectiveMaxFrames; ++step)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			var results = RunMainSession(currLatent, state);
 
+			// Positional output reads: result[0] = conditioning, result[1] = eos_logit.
 			var eosLogit = results[1].GetTensorDataAsSpan<float>()[0];
 
 			if (eosLogit > config.EosThreshold && eosStep == null)
 				eosStep = step;
 
-			if (eosStep != null && step >= eosStep + config.PostEosFrames)
+			if (eosStep != null && step >= eosStep + effectiveFramesAfterEos)
 			{
 				yield break;
 			}
 
 			// Slice noise for this frame
-			var noiseOffset = step * ModelConstants.LatentDim;
-			Array.Copy(allNoise, noiseOffset, _xBuffer.Buffer, 0, ModelConstants.LatentDim);
+			var noiseOffset = step * LatentDim;
+			Array.Copy(allNoise, noiseOffset, _xBuffer.Buffer, 0, LatentDim);
 
 			RunFlowStep(results[0]);
 
 			// Copy refined latent for next AR step and yield
-			var latent = new float[ModelConstants.LatentDim];
-			Array.Copy(_xBuffer.Buffer, latent, ModelConstants.LatentDim);
+			var latent = new float[LatentDim];
+			Array.Copy(_xBuffer.Buffer, latent, LatentDim);
 
 			yield return latent;
 			currLatent = latent;
 		}
+	}
+
+	/// <summary>
+	/// Prepend the BOS-before-voice latent to voice embeddings when the bundle configures
+	/// <c>insert_bos_before_voice</c>. Mirrors <c>pocket_tts_onnx.py:269-270</c>:
+	/// <c>embeddings = np.concatenate([self.bos_before_voice, embeddings], axis=1)</c>.
+	/// </summary>
+	private float[] PrepareVoiceEmbeddings(float[] voiceEmbeddings)
+	{
+		if (!config.InsertBosBeforeVoice || config.BosBeforeVoiceData is not { } bos)
+			return voiceEmbeddings;
+
+		if (voiceEmbeddings.Length % ConditioningDim != 0)
+			throw new InvalidOperationException(
+				$"Voice embeddings length {voiceEmbeddings.Length} not a multiple of conditioning dim {ConditioningDim}."
+			);
+		if (bos.Length != ConditioningDim)
+			throw new InvalidOperationException(
+				$"bos_before_voice.npy has {bos.Length} floats, expected {ConditioningDim}."
+			);
+
+		var voiceFrames = voiceEmbeddings.Length / ConditioningDim;
+		var combined = new float[(voiceFrames + 1) * ConditioningDim];
+		Array.Copy(bos, 0, combined, 0, ConditioningDim);
+		Array.Copy(voiceEmbeddings, 0, combined, ConditioningDim, voiceEmbeddings.Length);
+		return combined;
+	}
+
+	/// <summary>
+	/// Manifest-recommended frames-after-EOS wins; otherwise fall back to a guess-based heuristic
+	/// (guess + 2) computed from per-chunk word count. Mirrors
+	/// <c>pocket_tts_onnx.py:</c> <c>frames_after_eos or (model_recommended_frames_after_eos or (guess + 2))</c>.
+	/// The guess itself is supplied by the caller via <paramref name="framesAfterEos"/> (computed
+	/// from the chunk's word count by <see cref="TtsEngine"/>).
+	/// </summary>
+	private int ResolveFramesAfterEos(int? framesAfterEos) =>
+		framesAfterEos
+		?? config.ModelRecommendedFramesAfterEos
+		?? config.PostEosFrames;
+
+	/// <summary>
+	/// Estimate max generation length when no explicit limit is given.
+	/// Mirrors <c>_estimate_max_gen_len</c>: <c>ceil((tokens/3.0 + 2.0) * frame_rate)</c>.
+	/// </summary>
+	private int EstimateMaxFrames(int tokenCount)
+	{
+		var genLenSec = tokenCount / 3.0 + 2.0;
+		return (int)Math.Ceiling(genLenSec * config.FrameRate);
 	}
 
 	private static IReadOnlyList<OrtValue> RunMainSession(float[] currLatent, IoBindingState state)
@@ -105,12 +163,12 @@ public sealed class FlowLmRunner(
 		using var seqInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			currLatent,
-			[1, 1, ModelConstants.LatentDim]
+			[1, 1, state.SessionLatentDim()]
 		);
 		using var textInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			new float[1],
-			[1, 0, ModelConstants.EmbeddingDim]
+			[1, 0, state.SessionConditioningDim()]
 		);
 
 		OrtValue[] inputValues = [seqInput, textInput];
@@ -123,7 +181,11 @@ public sealed class FlowLmRunner(
 	private IoBindingState InitializeState()
 	{
 		_state?.Dispose();
-		_state = new IoBindingState(mainSession);
+		// Manifest-driven init when the bundle exposes a state manifest (v2); zero-fill otherwise.
+		_state =
+			config.FlowLmStateManifest.Count > 0
+				? new IoBindingState(mainSession, config.FlowLmStateManifest)
+				: new IoBindingState(mainSession);
 		return _state;
 	}
 
@@ -147,7 +209,7 @@ public sealed class FlowLmRunner(
 
 			var flowOut = flowResults[0].GetTensorDataAsSpan<float>();
 
-			for (var k = 0; k < ModelConstants.LatentDim; ++k)
+			for (var k = 0; k < LatentDim; ++k)
 			{
 				_xBuffer.Buffer[k] += flowOut[k] * dt;
 			}
@@ -171,7 +233,7 @@ public sealed class FlowLmRunner(
 		using var seqInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			new float[1],
-			[1, 0, ModelConstants.LatentDim]
+			[1, 0, state.SessionLatentDim()]
 		);
 
 		string[] inputNames = ["text_embeddings", "sequence"];
@@ -184,7 +246,7 @@ public sealed class FlowLmRunner(
 	{
 		_sBuffer.UpdateShape([1, 1]);
 		_tBuffer.UpdateShape([1, 1]);
-		_xBuffer.UpdateShape([1, ModelConstants.LatentDim]);
+		_xBuffer.UpdateShape([1, LatentDim]);
 	}
 
 	private void PreGenerateNoise(float[] buffer, float temperature)
@@ -237,4 +299,19 @@ public sealed class FlowLmRunner(
 
 		return session.Run(inputs);
 	}
+}
+
+internal static class IoBindingStateSessionExtensions
+{
+	/// <summary>Best-effort latent dim for empty-sequence tensors, derived from the session's
+	/// <c>sequence</c> input (which has known last-dim 32). Falls back to <see cref="ModelConstants.LatentDim"/>.</summary>
+	public static int SessionLatentDim(this IoBindingState state) =>
+		state.TryGetInputDim("sequence", out var d) && d > 0 ? d : ModelConstants.LatentDim;
+
+	/// <summary>Best-effort conditioning dim for empty-text tensors, derived from the session's
+	/// <c>text_embeddings</c> input (which has known last-dim 1024). Falls back to <see cref="ModelConstants.EmbeddingDim"/>.</summary>
+	public static int SessionConditioningDim(this IoBindingState state) =>
+		state.TryGetInputDim("text_embeddings", out var d) && d > 0
+			? d
+			: ModelConstants.EmbeddingDim;
 }

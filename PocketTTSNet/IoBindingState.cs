@@ -446,6 +446,27 @@ public sealed class IoBindingState : IDisposable
 		_lastResults = null;
 	}
 
+	/// <summary>
+	/// Best-effort lookup of a known (non-symbolic) dimension on one of the session's
+	/// non-state inputs. Returns false when the input is absent or the requested dim is
+	/// symbolic (-1). Used by <see cref="FlowLmRunner"/> to size empty-sequence/empty-text
+	/// tensors without introspecting the ONNX metadata directly.
+	/// </summary>
+	public bool TryGetInputDim(string inputName, out int dim)
+	{
+		if (_session.InputMetadata.TryGetValue(inputName, out var meta))
+		{
+			var dims = meta.Dimensions;
+			if (dims.Length > 0 && dims[^1] > 0)
+			{
+				dim = dims[^1];
+				return true;
+			}
+		}
+		dim = 0;
+		return false;
+	}
+
 	public void Dispose()
 	{
 		if (_isDisposed)
