@@ -48,7 +48,7 @@ public sealed class PocketTtsApp : IDisposable
 		IoBindingState voiceState,
 		string outputPath,
 		int? seed = null,
-		int maxFrames = 500
+		int maxFrames = 0
 	)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(text);

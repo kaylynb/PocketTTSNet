@@ -18,7 +18,7 @@ if (!string.IsNullOrEmpty(bundleDir))
 	config.VoiceRoot = config.BundleRoot;
 }
 config.Validate();
-var maxFrames = builder.Configuration.GetValue("TtsSettings:MaxFrames", 500);
+var maxFrames = builder.Configuration.GetValue("TtsSettings:MaxFrames", 0);
 
 builder.Services.AddOpenApi();
 

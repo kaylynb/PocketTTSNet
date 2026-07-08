@@ -102,7 +102,7 @@ public sealed class TtsEngine : IDisposable
 	public async IAsyncEnumerable<float[]> Generate(
 		string text,
 		IoBindingState voiceState,
-		int maxFrames = 500,
+		int maxFrames = 0,
 		int? seed = null,
 		[EnumeratorCancellation] CancellationToken cancellationToken = default
 	)
@@ -136,7 +136,7 @@ public sealed class TtsEngine : IDisposable
 	public async IAsyncEnumerable<float[]> Generate(
 		string text,
 		float[] voiceEmbeddings,
-		int maxFrames = 500,
+		int maxFrames = 0,
 		int? seed = null,
 		[EnumeratorCancellation] CancellationToken cancellationToken = default
 	)
@@ -170,7 +170,7 @@ public sealed class TtsEngine : IDisposable
 	private async IAsyncEnumerable<float[]> GenerateFromTokens(
 		long[] tokens,
 		IoBindingState voiceState,
-		int maxFrames = 500,
+		int maxFrames = 0,
 		int? seed = null,
 		[EnumeratorCancellation] CancellationToken cancellationToken = default
 	)

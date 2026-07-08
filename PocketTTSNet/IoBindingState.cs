@@ -340,15 +340,21 @@ public sealed class IoBindingState : IDisposable
 			SafeTensorData? tensor = null;
 			if (keyMap.TryGetValue(entry.Key, out tensor))
 			{
-				// Most cases match the manifest key directly.
+				// Direct key match — use as-is.
 			}
 			else if (entry.Key == "step")
 			{
-				// The manifest's `step` may correspond to `step`/`offset`/`current_end` in the source,
-				// per _derive_step. Try `step`, then `offset` (when no `end_offset`), then `current_end`.
-				if (keyMap.TryGetValue("step", out tensor)) { }
-				else if (keyMap.TryGetValue("offset", out tensor) && !keyMap.ContainsKey("end_offset")) { }
-				else if (keyMap.TryGetValue("current_end", out tensor)) { }
+				// Mirror _derive_step: no `step` key in source → try `offset` (when no
+				// `end_offset`), then synthesize `step = [current_end.shape[0]]` as int64.
+				if (keyMap.TryGetValue("offset", out var offsetTensor) && !keyMap.ContainsKey("end_offset"))
+				{
+					tensor = offsetTensor;
+				}
+				else if (keyMap.TryGetValue("current_end", out var ceTensor))
+				{
+					var n = ceTensor.Shape.Length > 0 ? ceTensor.Shape[0] : 0;
+					tensor = new SafeTensorData("I64", [1], BitConverter.GetBytes((long)n));
+				}
 			}
 
 			if (tensor == null)
