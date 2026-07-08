@@ -37,7 +37,12 @@ public sealed class TtsEngine : IDisposable
 		// user override on config.MaxChunkTokens when set.
 		var maxChunkTokens =
 			config.MaxChunkTokens > 0 ? config.MaxChunkTokens : config.MaxTokenPerChunkFromManifest;
-		Chunker = new TextChunker(Tokenizer, maxChunkTokens);
+		Chunker = new TextChunker(
+			Tokenizer,
+			maxChunkTokens,
+			removeSemicolons: config.RemoveSemicolons,
+			padWithSpacesForShortInputs: config.PadWithSpacesForShortInputs
+		);
 
 		_logger.LogInformation("Loading ONNX models...");
 
