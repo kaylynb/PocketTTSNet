@@ -13,6 +13,12 @@ public sealed class PocketTtsConfig
 	/// <summary>"int8" (preferred when present) or "fp32". Affects flow_lm_* and mimi_decoder only.</summary>
 	public string Precision { get; set; } = "int8";
 
+	/// <summary>Root directory under which predefined-voice <c>.safetensors</c> files are
+	/// looked up as <c>languages/{language}/embeddings/{name}.safetensors</c>. Defaults to the
+	/// bundle root (matches the HF kyutai/pocket-tts layout when mirrored locally).</summary>
+	public string VoiceRoot { get; set; } =
+		@"/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx";
+
 	public BundleManifest? Manifest { get; private set; }
 
 	public string? BundlePath { get; private set; }

@@ -34,32 +34,29 @@ public sealed class FlowLmRunner(
 
 	private int ConditioningDim => config.ConditioningDim;
 
+	/// <summary>
+	/// Generate latents for a single text chunk, starting from a voice-state whose KV cache is
+	/// already populated (either by <see cref="VoiceLoader"/> pre-baked import or live-encode
+	/// conditioning). The text-conditioning pass runs in-place on the cloned state, then the AR
+	/// loop yields one latent frame at a time until EOS+post-EOS or <paramref name="maxFrames"/>.
+	/// </summary>
+	/// <param name="voiceState">Ready flow-LM state (caller-owned; cloned per chunk by
+	/// <see cref="TtsEngine"/>). The runner does NOT take ownership — caller disposes via
+	/// <c>using</c>.</param>
 	public IEnumerable<float[]> GenerateLatents(
 		long[] tokenIds,
-		float[] voiceEmbeddings,
+		IoBindingState voiceState,
 		int maxFrames,
 		int? framesAfterEos = null,
 		CancellationToken cancellationToken = default
 	)
 	{
-		var state = InitializeState();
+		_state = voiceState;
 
-		if (voiceEmbeddings.Length > 0)
-		{
-			var preparedVoice = PrepareVoiceEmbeddings(voiceEmbeddings);
-			FeedConditioning(
-				new DenseTensor<float>(
-					preparedVoice,
-					[1, preparedVoice.Length / ConditioningDim, ConditioningDim]
-				),
-				state
-			);
-		}
-
+		// Text conditioning pass: empty sequence + text embeddings. Mutates state in place.
 		{
 			using var embeddings = GenerateTextEmbeddings(textConditionerSession, tokenIds);
-
-			FeedConditioning(embeddings[0].AsTensor<float>(), state);
+			FeedConditioning(embeddings[0].AsTensor<float>());
 		}
 
 		var currLatent = new float[LatentDim];
@@ -67,14 +64,12 @@ public sealed class FlowLmRunner(
 
 		int? eosStep = null;
 
-		// Pre-allocate pools
 		InitBufferPools();
 
 		var effectiveMaxFrames =
 			maxFrames > 0 ? maxFrames : EstimateMaxFrames(tokenIds.Length);
 		var effectiveFramesAfterEos = ResolveFramesAfterEos(framesAfterEos);
 
-		// Pre-generate noise for all frames
 		var totalNoiseCount = effectiveMaxFrames * LatentDim;
 		var allNoise = new float[totalNoiseCount];
 		PreGenerateNoise(allNoise, config.Temperature);
@@ -82,7 +77,7 @@ public sealed class FlowLmRunner(
 		for (var step = 0; step < effectiveMaxFrames; ++step)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			var results = RunMainSession(currLatent, state);
+			var results = RunMainSession(currLatent, _state!);
 
 			// Positional output reads: result[0] = conditioning, result[1] = eos_logit.
 			var eosLogit = results[1].GetTensorDataAsSpan<float>()[0];
@@ -95,13 +90,11 @@ public sealed class FlowLmRunner(
 				yield break;
 			}
 
-			// Slice noise for this frame
 			var noiseOffset = step * LatentDim;
 			Array.Copy(allNoise, noiseOffset, _xBuffer.Buffer, 0, LatentDim);
 
 			RunFlowStep(results[0]);
 
-			// Copy refined latent for next AR step and yield
 			var latent = new float[LatentDim];
 			Array.Copy(_xBuffer.Buffer, latent, LatentDim);
 
@@ -109,6 +102,27 @@ public sealed class FlowLmRunner(
 			currLatent = latent;
 		}
 	}
+
+	/// <summary>
+	/// Run the voice-conditioning pass: empty sequence + voice embeddings (BOS-prepended per
+	/// <see cref="PocketTtsConfig.InsertBosBeforeVoice"/>) → returns a fresh
+	/// <see cref="IoBindingState"/> whose KV cache is populated with voice context. Used by
+	/// <see cref="VoiceLoader.LiveEncodeFromEmbeddings(float[])"/>; not invoked per chunk.
+	/// </summary>
+	public IoBindingState ConditionWithVoice(float[] voiceEmbeddings)
+	{
+		var state = CreateFreshFlowState();
+		var prepared = PrepareVoiceEmbeddings(voiceEmbeddings);
+		FeedConditioning(
+			new DenseTensor<float>(prepared, [1, prepared.Length / ConditioningDim, ConditioningDim])
+		);
+		return state;
+	}
+
+	private IoBindingState CreateFreshFlowState() =>
+		config.FlowLmStateManifest.Count > 0
+			? new IoBindingState(mainSession, config.FlowLmStateManifest)
+			: new IoBindingState(mainSession);
 
 	/// <summary>
 	/// Prepend the BOS-before-voice latent to voice embeddings when the bundle configures
@@ -158,17 +172,20 @@ public sealed class FlowLmRunner(
 		return (int)Math.Ceiling(genLenSec * config.FrameRate);
 	}
 
-	private static IReadOnlyList<OrtValue> RunMainSession(float[] currLatent, IoBindingState state)
+	private static IReadOnlyList<OrtValue> RunMainSession(
+		float[] currLatent,
+		IoBindingState state
+	)
 	{
 		using var seqInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			currLatent,
-			[1, 1, state.SessionLatentDim()]
+			[1, 1, ModelConstants.LatentDim]
 		);
 		using var textInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			new float[1],
-			[1, 0, state.SessionConditioningDim()]
+			[1, 0, ModelConstants.EmbeddingDim]
 		);
 
 		OrtValue[] inputValues = [seqInput, textInput];
@@ -176,17 +193,6 @@ public sealed class FlowLmRunner(
 		var results = state.Run(MainInputNames, inputValues, MainOutputNames);
 
 		return results;
-	}
-
-	private IoBindingState InitializeState()
-	{
-		_state?.Dispose();
-		// Manifest-driven init when the bundle exposes a state manifest (v2); zero-fill otherwise.
-		_state =
-			config.FlowLmStateManifest.Count > 0
-				? new IoBindingState(mainSession, config.FlowLmStateManifest)
-				: new IoBindingState(mainSession);
-		return _state;
 	}
 
 	private void RunFlowStep(OrtValue conditioning)
@@ -216,7 +222,7 @@ public sealed class FlowLmRunner(
 		}
 	}
 
-	private static void FeedConditioning(Tensor<float> embeddings, IoBindingState state)
+	private void FeedConditioning(Tensor<float> embeddings)
 	{
 		var embeddingTensor = embeddings switch
 		{
@@ -233,13 +239,13 @@ public sealed class FlowLmRunner(
 		using var seqInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,
 			new float[1],
-			[1, 0, state.SessionLatentDim()]
+			[1, 0, LatentDim]
 		);
 
 		string[] inputNames = ["text_embeddings", "sequence"];
 		OrtValue[] inputValues = [embInput, seqInput];
 
-		state.Run(inputNames, inputValues, []);
+		_state!.Run(inputNames, inputValues, []);
 	}
 
 	private void InitBufferPools()
@@ -278,7 +284,8 @@ public sealed class FlowLmRunner(
 			return;
 
 		_runOptions.Dispose();
-		_state?.Dispose();
+		// Note: _state is caller-owned (the cloned chunk state); we do NOT dispose it here.
+		// Caller's using-block disposes it.
 		_state = null;
 
 		_sBuffer.Dispose();
@@ -299,19 +306,4 @@ public sealed class FlowLmRunner(
 
 		return session.Run(inputs);
 	}
-}
-
-internal static class IoBindingStateSessionExtensions
-{
-	/// <summary>Best-effort latent dim for empty-sequence tensors, derived from the session's
-	/// <c>sequence</c> input (which has known last-dim 32). Falls back to <see cref="ModelConstants.LatentDim"/>.</summary>
-	public static int SessionLatentDim(this IoBindingState state) =>
-		state.TryGetInputDim("sequence", out var d) && d > 0 ? d : ModelConstants.LatentDim;
-
-	/// <summary>Best-effort conditioning dim for empty-text tensors, derived from the session's
-	/// <c>text_embeddings</c> input (which has known last-dim 1024). Falls back to <see cref="ModelConstants.EmbeddingDim"/>.</summary>
-	public static int SessionConditioningDim(this IoBindingState state) =>
-		state.TryGetInputDim("text_embeddings", out var d) && d > 0
-			? d
-			: ModelConstants.EmbeddingDim;
 }
