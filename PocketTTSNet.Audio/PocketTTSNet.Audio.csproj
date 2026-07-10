@@ -11,6 +11,5 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PocketTTSNet\PocketTTSNet.csproj" />
-    <ProjectReference Include="..\PocketTTSNet.Util\PocketTTSNet.Util.csproj" />
   </ItemGroup>
 </Project>
