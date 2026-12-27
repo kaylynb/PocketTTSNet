@@ -28,10 +28,7 @@ public static class TextPreprocessor
 		if (removeSemicolons)
 			stripped = stripped.Replace(";", ",");
 
-		var numberOfWords = stripped.Split(
-			[' '],
-			StringSplitOptions.RemoveEmptyEntries
-		).Length;
+		var numberOfWords = stripped.Split([' '], StringSplitOptions.RemoveEmptyEntries).Length;
 
 		if (stripped.Length == 0)
 			return stripped;
@@ -47,10 +44,7 @@ public static class TextPreprocessor
 		if (padWithSpacesForShortInputs)
 		{
 			// Recount after normalization (separators may have collapsed).
-			var wordCount = stripped.Split(
-				[' '],
-				StringSplitOptions.RemoveEmptyEntries
-			).Length;
+			var wordCount = stripped.Split([' '], StringSplitOptions.RemoveEmptyEntries).Length;
 			if (wordCount < 5)
 				stripped = "        " + stripped;
 		}

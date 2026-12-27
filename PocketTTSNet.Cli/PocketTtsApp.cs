@@ -39,7 +39,11 @@ public sealed class PocketTtsApp : IDisposable
 		// Ensure the audio loader is wired so the live-encode path can decode WAV files. This
 		// is idempotent — repeated calls just overwrite the delegate.
 		SetAudioLoader();
-		_logger.LogInformation("Loading voice '{Voice}' (language={Lang})...", voiceSpec, _config.Language);
+		_logger.LogInformation(
+			"Loading voice '{Voice}' (language={Lang})...",
+			voiceSpec,
+			_config.Language
+		);
 		return Engine.VoiceLoader.Load(voiceSpec);
 	}
 
@@ -57,7 +61,11 @@ public sealed class PocketTtsApp : IDisposable
 
 		_logger.LogInformation("PocketTts v2 - GenerateToFile");
 		_logger.LogInformation("Bundle: {BundlePath}", _config.BundlePath ?? _config.ModelRoot);
-		_logger.LogInformation("Language: {Lang} Precision: {Precision}", _config.Language, _config.Precision);
+		_logger.LogInformation(
+			"Language: {Lang} Precision: {Precision}",
+			_config.Language,
+			_config.Precision
+		);
 		_logger.LogInformation("Input Text: \"{Text}\"", text);
 		_logger.LogInformation("Generating (streaming to file)...");
 

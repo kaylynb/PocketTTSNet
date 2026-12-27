@@ -69,9 +69,10 @@ public sealed class NpyReader
 		var dtype = dtypeMatch.Groups[1].Value.Trim();
 
 		var shapeText = shapeMatch.Groups[1].Value.Trim();
-		int[] shape = shapeText.Length == 0
-			? []
-			: shapeText.Split(',').Select(s => int.Parse(s.Trim())).ToArray();
+		int[] shape =
+			shapeText.Length == 0
+				? []
+				: shapeText.Split(',').Select(s => int.Parse(s.Trim())).ToArray();
 
 		return (shape, dtype);
 	}

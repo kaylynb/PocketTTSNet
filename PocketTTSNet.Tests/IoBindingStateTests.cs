@@ -12,8 +12,7 @@ public class IoBindingStateTests
 {
 	private static string? GetBundleDir()
 	{
-		var candidate =
-			"/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/english_2026-04";
+		var candidate = "/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/english_2026-04";
 		return Directory.Exists(candidate) ? candidate : null;
 	}
 
@@ -21,7 +20,12 @@ public class IoBindingStateTests
 	{
 		var dir = GetBundleDir();
 		ArgumentNullException.ThrowIfNull(dir);
-		var cfg = new PocketTtsConfig { BundleRoot = Directory.GetParent(dir)!.FullName, Language = "english", Precision = "int8" };
+		var cfg = new PocketTtsConfig
+		{
+			BundleRoot = Directory.GetParent(dir)!.FullName,
+			Language = "english",
+			Precision = "int8",
+		};
 		cfg.Validate();
 		using var session = new InferenceSession(cfg.FlowMainPath);
 		return new IoBindingState(session, cfg.FlowLmStateManifest);
@@ -90,15 +94,14 @@ public class IoBindingStateTests
 			Buffer.BlockCopy(srcCache, 0, srcBytes, 0, srcBytes.Length);
 			var stepBytes = BitConverter.GetBytes((long)srcFrames);
 
-			var moduleState =
-				new Dictionary<string, IReadOnlyDictionary<string, SafeTensorData>>
+			var moduleState = new Dictionary<string, IReadOnlyDictionary<string, SafeTensorData>>
+			{
+				["transformer.layers.0.self_attn"] = new Dictionary<string, SafeTensorData>
 				{
-					["transformer.layers.0.self_attn"] = new Dictionary<string, SafeTensorData>
-					{
-						["cache"] = new("F32", [2, 1, srcFrames, 16, 64], srcBytes),
-						["step"] = new("I64", [1], stepBytes),
-					},
-				};
+					["cache"] = new("F32", [2, 1, srcFrames, 16, 64], srcBytes),
+					["step"] = new("I64", [1], stepBytes),
+				},
+			};
 			state.ImportFromSafetensors(moduleState);
 
 			var buffers = GetStateBuffers(state);
@@ -114,7 +117,10 @@ public class IoBindingStateTests
 
 			// Gaps between batches remain NaN.
 			Assert.True(float.IsNaN(cache[129024]), "Gap frame 126 of batch 0 must remain NaN.");
-			Assert.True(float.IsNaN(cache[1024000 + srcFrames * 16 * 64]), "Tail of batch 1 must remain NaN.");
+			Assert.True(
+				float.IsNaN(cache[1024000 + srcFrames * 16 * 64]),
+				"Tail of batch 1 must remain NaN."
+			);
 			Assert.True(float.IsNaN(cache[^1]), "Last cache element must remain NaN.");
 
 			Assert.Equal(srcFrames, step[0]);

@@ -66,8 +66,7 @@ public sealed class FlowLmRunner(
 
 		InitBufferPools();
 
-		var effectiveMaxFrames =
-			maxFrames > 0 ? maxFrames : EstimateMaxFrames(tokenIds.Length);
+		var effectiveMaxFrames = maxFrames > 0 ? maxFrames : EstimateMaxFrames(tokenIds.Length);
 		var effectiveFramesAfterEos = ResolveFramesAfterEos(framesAfterEos);
 
 		var totalNoiseCount = effectiveMaxFrames * LatentDim;
@@ -114,7 +113,10 @@ public sealed class FlowLmRunner(
 		var state = CreateFreshFlowState();
 		var prepared = PrepareVoiceEmbeddings(voiceEmbeddings);
 		FeedConditioning(
-			new DenseTensor<float>(prepared, [1, prepared.Length / ConditioningDim, ConditioningDim])
+			new DenseTensor<float>(
+				prepared,
+				[1, prepared.Length / ConditioningDim, ConditioningDim]
+			)
 		);
 		return state;
 	}
@@ -158,9 +160,7 @@ public sealed class FlowLmRunner(
 	/// from the chunk's word count by <see cref="TtsEngine"/>).
 	/// </summary>
 	private int ResolveFramesAfterEos(int? framesAfterEos) =>
-		framesAfterEos
-		?? config.ModelRecommendedFramesAfterEos
-		?? config.PostEosFrames;
+		framesAfterEos ?? config.ModelRecommendedFramesAfterEos ?? config.PostEosFrames;
 
 	/// <summary>
 	/// Estimate max generation length when no explicit limit is given.
@@ -172,10 +172,7 @@ public sealed class FlowLmRunner(
 		return (int)Math.Ceiling(genLenSec * config.FrameRate);
 	}
 
-	private static IReadOnlyList<OrtValue> RunMainSession(
-		float[] currLatent,
-		IoBindingState state
-	)
+	private static IReadOnlyList<OrtValue> RunMainSession(float[] currLatent, IoBindingState state)
 	{
 		using var seqInput = OrtValue.CreateTensorValueFromMemory<float>(
 			OrtMemoryInfo.DefaultInstance,

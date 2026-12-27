@@ -27,10 +27,8 @@ public sealed class VorbisStreamEncoder : IAudioStreamEncoder
 
 		await FFMpegArguments
 			.FromPipeInput(source)
-			.OutputToPipe(
-				sink,
-				options =>
-					options.WithAudioCodec("libvorbis").WithAudioBitrate(Bitrate).ForceFormat("ogg")
+			.OutputToPipe(sink, options =>
+				options.WithAudioCodec("libvorbis").WithAudioBitrate(Bitrate).ForceFormat("ogg")
 			)
 			.ProcessAsynchronously(throwOnError: true);
 	}

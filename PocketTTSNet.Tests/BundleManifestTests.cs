@@ -119,8 +119,7 @@ public class BundleManifestTests
 	[Fact]
 	public void PocketTtsConfig_BundleMode_Loads24lBundleWithMoreStateEntries()
 	{
-		var candidate =
-			"/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/french_24l";
+		var candidate = "/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/french_24l";
 		if (!Directory.Exists(candidate))
 			return;
 

@@ -92,7 +92,10 @@ public class TextChunkerTests
 		var chunks = chunker.ChunkText(text).ToList();
 
 		Assert.Single(chunks);
-		Assert.Equal("First sentence. Second sentence. Third tiny one.", tokenizer.Decode(chunks[0]));
+		Assert.Equal(
+			"First sentence. Second sentence. Third tiny one.",
+			tokenizer.Decode(chunks[0])
+		);
 	}
 
 	[Fact]
@@ -103,11 +106,7 @@ public class TextChunkerTests
 			return;
 
 		var tokenizer = new PocketTokenizer(path);
-		var chunker = new TextChunker(
-			tokenizer,
-			maxChunkTokens: 50,
-			removeSemicolons: true
-		);
+		var chunker = new TextChunker(tokenizer, maxChunkTokens: 50, removeSemicolons: true);
 
 		// Each `;` should have been converted to `,` during normalization, so the chunker
 		// sees the input as comma-bearing text.

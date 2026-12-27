@@ -49,13 +49,7 @@ public sealed class MimiRunner(InferenceSession decoderSession, PocketTtsConfig 
 		_latentBuffer.UpdateShape(dims, exactSize: false);
 
 		for (var i = 0; i < numFrames; ++i)
-			Array.Copy(
-				frames[i],
-				0,
-				_latentBuffer.Buffer,
-				i * LatentDim,
-				LatentDim
-			);
+			Array.Copy(frames[i], 0, _latentBuffer.Buffer, i * LatentDim, LatentDim);
 
 		string[] inputNames = ["latent"];
 		OrtValue[] inputValues = [_latentBuffer.Value];

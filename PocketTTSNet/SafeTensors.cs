@@ -190,9 +190,7 @@ public sealed class SafeTensors : IDisposable
 	public static (string module, string key) SplitPath(string flatName)
 	{
 		var idx = flatName.IndexOf('/');
-		return idx <= 0
-			? ("", flatName)
-			: (flatName[..idx], flatName[(idx + 1)..]);
+		return idx <= 0 ? ("", flatName) : (flatName[..idx], flatName[(idx + 1)..]);
 	}
 
 	/// <summary>Element size in bytes for a safetensors dtype token.</summary>

@@ -122,21 +122,16 @@ public sealed class PocketTtsConfig
 			: Path.Combine(ModelRoot, "tokenizer.model");
 
 	public string? BosBeforeVoicePath =>
-		IsBundleMode && Manifest!.BosBeforeVoiceFile is { } f
-			? Path.Combine(BundlePath!, f)
-			: null;
+		IsBundleMode && Manifest!.BosBeforeVoiceFile is { } f ? Path.Combine(BundlePath!, f) : null;
 
 	// --- Manifest-driven model constants (fall back to hardcoded when no bundle) ---
-	public int SampleRate =>
-		IsBundleMode ? Manifest!.SampleRate : ModelConstants.SampleRate;
+	public int SampleRate => IsBundleMode ? Manifest!.SampleRate : ModelConstants.SampleRate;
 
 	public float FrameRate => IsBundleMode ? Manifest!.FrameRate : 12.5f;
 
-	public int SamplesPerFrame =>
-		IsBundleMode ? Manifest!.SamplesPerFrame : 1920;
+	public int SamplesPerFrame => IsBundleMode ? Manifest!.SamplesPerFrame : 1920;
 
-	public int LatentDim =>
-		IsBundleMode ? Manifest!.LatentDim : ModelConstants.LatentDim;
+	public int LatentDim => IsBundleMode ? Manifest!.LatentDim : ModelConstants.LatentDim;
 
 	public int ConditioningDim =>
 		IsBundleMode ? Manifest!.ConditioningDim : ModelConstants.EmbeddingDim;
@@ -151,8 +146,7 @@ public sealed class PocketTtsConfig
 	public int? ModelRecommendedFramesAfterEos =>
 		IsBundleMode ? Manifest!.ModelRecommendedFramesAfterEos : null;
 
-	public int MaxTokenPerChunkFromManifest =>
-		IsBundleMode ? Manifest!.MaxTokenPerChunk : 50;
+	public int MaxTokenPerChunkFromManifest => IsBundleMode ? Manifest!.MaxTokenPerChunk : 50;
 
 	public IReadOnlyList<StateEntry> FlowLmStateManifest =>
 		IsBundleMode ? Manifest!.FlowLmStateManifest : [];
@@ -160,8 +154,7 @@ public sealed class PocketTtsConfig
 	public IReadOnlyList<StateEntry> MimiStateManifest =>
 		IsBundleMode ? Manifest!.MimiStateManifest : [];
 
-	public IReadOnlyList<string> PredefinedVoices =>
-		IsBundleMode ? Manifest!.PredefinedVoices : [];
+	public IReadOnlyList<string> PredefinedVoices => IsBundleMode ? Manifest!.PredefinedVoices : [];
 
 	/// <summary>
 	/// Resolve &amp; cache the active bundle for <see cref="BundleRoot"/>/<see cref="Language"/>.

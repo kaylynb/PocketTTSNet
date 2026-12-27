@@ -187,10 +187,7 @@ public sealed class TtsEngine : IDisposable
 		if (_config.ModelRecommendedFramesAfterEos is null)
 		{
 			var chunkText = Tokenizer.Decode(tokens);
-			var wordCount = chunkText.Split(
-				[' '],
-				StringSplitOptions.RemoveEmptyEntries
-			).Length;
+			var wordCount = chunkText.Split([' '], StringSplitOptions.RemoveEmptyEntries).Length;
 			var guess = wordCount <= 4 ? 3 : 1;
 			framesAfterEos = guess + 2;
 		}

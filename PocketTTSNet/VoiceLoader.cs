@@ -104,8 +104,15 @@ public sealed class VoiceLoader : IDisposable
 	/// <see cref="PocketTtsConfig.VoiceRoot"/>.</summary>
 	private string ResolvePredefinedVoicePath(string voiceName)
 	{
-		var language = _config.Manifest?.Language ?? PocketTtsConfig.NormalizeLanguage(_config.Language);
-		return Path.Combine(_config.VoiceRoot, "languages", language, "embeddings", $"{voiceName}.safetensors");
+		var language = _config.Manifest?.Language
+			?? PocketTtsConfig.NormalizeLanguage(_config.Language);
+		return Path.Combine(
+			_config.VoiceRoot,
+			"languages",
+			language,
+			"embeddings",
+			$"{voiceName}.safetensors"
+		);
 	}
 
 	/// <summary>Load a pre-baked <c>.safetensors</c> voice file into a fresh manifest-driven state.</summary>
@@ -226,9 +233,10 @@ public sealed class VoiceLoader : IDisposable
 	}
 
 	/// <summary>Build the nested <c>{module → {key → tensor}}</c> map from a safetensors file's flat keys.</summary>
-	private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, SafeTensorData>> BuildModuleState(
-		SafeTensors st
-	)
+	private static IReadOnlyDictionary<
+		string,
+		IReadOnlyDictionary<string, SafeTensorData>
+	> BuildModuleState(SafeTensors st)
 	{
 		var moduleState = new Dictionary<string, IReadOnlyDictionary<string, SafeTensorData>>();
 

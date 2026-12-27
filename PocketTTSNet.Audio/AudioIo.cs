@@ -18,10 +18,8 @@ public static class AudioIo
 
 		FFMpegArguments
 			.FromFileInput(path)
-			.OutputToPipe(
-				sink,
-				options =>
-					options.WithCustomArgument($"-ar {targetSampleRate} -ac 1").ForceFormat("f32le")
+			.OutputToPipe(sink, options =>
+				options.WithCustomArgument($"-ar {targetSampleRate} -ac 1").ForceFormat("f32le")
 			)
 			.ProcessSynchronously();
 

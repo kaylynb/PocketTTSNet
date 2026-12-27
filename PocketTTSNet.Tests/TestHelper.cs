@@ -30,8 +30,7 @@ internal static class TestHelper
 
 	public static string? GetBundleDir()
 	{
-		var candidate =
-			"/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/english_2026-04";
+		var candidate = "/var/home/kaylyn/nosnap/reference/hf/pocket-tts-onnx/onnx/english_2026-04";
 		return Directory.Exists(candidate) ? candidate : null;
 	}
 }

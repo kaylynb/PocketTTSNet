@@ -166,7 +166,10 @@ class Program
 		);
 
 		// --- Export-Voice Command ---
-		var exportCommand = new Command("export-voice", "Live-encode an audio reference into a .safetensors voice file")
+		var exportCommand = new Command(
+			"export-voice",
+			"Live-encode an audio reference into a .safetensors voice file"
+		)
 		{
 			InputAudioOption,
 			OutputVoiceOption,

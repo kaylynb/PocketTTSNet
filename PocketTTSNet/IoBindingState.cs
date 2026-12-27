@@ -243,7 +243,11 @@ public sealed class IoBindingState : IDisposable
 	/// Read <paramref name="srcOrt">'s shape + flat data and write it into <paramref name="dstBuf"/>,
 	/// re-shaping the buffer to match the source's actual (post-run) shape.
 	/// </summary>
-	private static void MaterializeOrtValueInto(IOrtValueBuffer dstBuf, StateEntry entry, OrtValue srcOrt)
+	private static void MaterializeOrtValueInto(
+		IOrtValueBuffer dstBuf,
+		StateEntry entry,
+		OrtValue srcOrt
+	)
 	{
 		var info = srcOrt.GetTensorTypeAndShape();
 		var shape = info.Shape;
@@ -287,7 +291,11 @@ public sealed class IoBindingState : IDisposable
 		}
 	}
 
-	private static void CopyBufferContents(IOrtValueBuffer src, IOrtValueBuffer dst, StateEntry entry)
+	private static void CopyBufferContents(
+		IOrtValueBuffer src,
+		IOrtValueBuffer dst,
+		StateEntry entry
+	)
 	{
 		switch (entry.ElementType)
 		{
@@ -330,7 +338,9 @@ public sealed class IoBindingState : IDisposable
 	/// pre-baked voice files contain only the valid prefix).
 	/// </summary>
 	/// <param name="moduleState">A map from <c>module</c> → (<c>key</c> → tensor raw bytes/tensor).</param>
-	public void ImportFromSafetensors(IReadOnlyDictionary<string, IReadOnlyDictionary<string, SafeTensorData>> moduleState)
+	public void ImportFromSafetensors(
+		IReadOnlyDictionary<string, IReadOnlyDictionary<string, SafeTensorData>> moduleState
+	)
 	{
 		foreach (var entry in _orderedEntries)
 		{
@@ -346,7 +356,10 @@ public sealed class IoBindingState : IDisposable
 			{
 				// Mirror _derive_step: no `step` key in source → try `offset` (when no
 				// `end_offset`), then synthesize `step = [current_end.shape[0]]` as int64.
-				if (keyMap.TryGetValue("offset", out var offsetTensor) && !keyMap.ContainsKey("end_offset"))
+				if (
+					keyMap.TryGetValue("offset", out var offsetTensor)
+					&& !keyMap.ContainsKey("end_offset")
+				)
 				{
 					tensor = offsetTensor;
 				}
@@ -396,7 +409,13 @@ public sealed class IoBindingState : IDisposable
 		}
 	}
 
-	private static void AdaptFloat(SafeTensorData source, StateEntry entry, OrtValueBuffer<float> buf, int targetCount, int srcCount)
+	private static void AdaptFloat(
+		SafeTensorData source,
+		StateEntry entry,
+		OrtValueBuffer<float> buf,
+		int targetCount,
+		int srcCount
+	)
 	{
 		var target = buf.Buffer;
 		if (srcCount == targetCount)
@@ -413,7 +432,13 @@ public sealed class IoBindingState : IDisposable
 		CopyPrefixToPadded(source, entry, target, srcCount);
 	}
 
-	private static void AdaptInt64(SafeTensorData source, StateEntry entry, OrtValueBuffer<long> buf, int targetCount, int srcCount)
+	private static void AdaptInt64(
+		SafeTensorData source,
+		StateEntry entry,
+		OrtValueBuffer<long> buf,
+		int targetCount,
+		int srcCount
+	)
 	{
 		var target = buf.Buffer;
 		if (srcCount == targetCount)
@@ -426,7 +451,13 @@ public sealed class IoBindingState : IDisposable
 		CopyPrefixToPadded(source, entry, target, srcCount);
 	}
 
-	private static void AdaptBool(SafeTensorData source, StateEntry entry, OrtValueBuffer<bool> buf, int targetCount, int srcCount)
+	private static void AdaptBool(
+		SafeTensorData source,
+		StateEntry entry,
+		OrtValueBuffer<bool> buf,
+		int targetCount,
+		int srcCount
+	)
 	{
 		var target = buf.Buffer;
 		if (srcCount == targetCount)
@@ -445,7 +476,12 @@ public sealed class IoBindingState : IDisposable
 	/// when the total sizes differ. We compute the overlap per-dimension (assuming the source
 	/// has the same number of dims as the manifest shape) and copy the intersected block.
 	/// </summary>
-	private static void CopyPrefixToPadded<T>(SafeTensorData source, StateEntry entry, T[] target, int srcCount)
+	private static void CopyPrefixToPadded<T>(
+		SafeTensorData source,
+		StateEntry entry,
+		T[] target,
+		int srcCount
+	)
 		where T : unmanaged
 	{
 		var srcShape = source.Shape;

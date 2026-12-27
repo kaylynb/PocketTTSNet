@@ -130,9 +130,7 @@ public sealed class TextChunker
 	/// For oversized segments, re-tokenize the segment's text and sub-split on fallback
 	/// boundaries (<c>, ; :</c>). Single-sub-segment results keep the original oversized text.
 	/// </summary>
-	private List<(int Count, string Text)> RefineSegments(
-		List<(int Count, string Text)> segments
-	)
+	private List<(int Count, string Text)> RefineSegments(List<(int Count, string Text)> segments)
 	{
 		var refined = new List<(int Count, string Text)>();
 		foreach (var (count, segmentText) in segments)

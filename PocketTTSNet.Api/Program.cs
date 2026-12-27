@@ -9,8 +9,7 @@ var builder = WebApplication.CreateBuilder(args);
 // or from POCKETTTS_BUNDLE_DIR so containerized deployments can set one env var.
 var config = new PocketTtsConfig();
 builder.Configuration.GetSection("TtsSettings").Bind(config);
-var bundleDir =
-	builder.Configuration["TtsSettings:BundleDir"]
+var bundleDir = builder.Configuration["TtsSettings:BundleDir"]
 	?? Environment.GetEnvironmentVariable("POCKETTTS_BUNDLE_DIR");
 if (!string.IsNullOrEmpty(bundleDir))
 {
@@ -33,7 +32,10 @@ builder.Services.AddSingleton<TtsEngine>(sp =>
 });
 
 // Add Concurrency Semaphore
-var maxConcurrentGenerations = builder.Configuration.GetValue("TtsSettings:MaxConcurrentGenerations", 2);
+var maxConcurrentGenerations = builder.Configuration.GetValue(
+	"TtsSettings:MaxConcurrentGenerations",
+	2
+);
 builder.Services.AddSingleton<SemaphoreSlim>(_ => new SemaphoreSlim(maxConcurrentGenerations));
 
 // Per-(language, voiceSpec) voice-state cache, populated on startup from .safetensors files
@@ -65,7 +67,9 @@ foreach (var voiceName in config.PredefinedVoices)
 	}
 	catch (FileNotFoundException ex)
 	{
-		Console.WriteLine($"[voice-cache] Could not preload '{voiceName}': {ex.Message.Split('\n')[0]}");
+		Console.WriteLine(
+			$"[voice-cache] Could not preload '{voiceName}': {ex.Message.Split('\n')[0]}"
+		);
 	}
 	catch (Exception ex)
 	{
@@ -73,10 +77,8 @@ foreach (var voiceName in config.PredefinedVoices)
 	}
 }
 
-app.MapGet(
-	"/api/voices",
-	(ConcurrentDictionary<string, IoBindingState> cache) =>
-		Results.Ok(new { Voices = cache.Keys.ToList() })
+app.MapGet("/api/voices", (ConcurrentDictionary<string, IoBindingState> cache) =>
+	Results.Ok(new { Voices = cache.Keys.ToList() })
 );
 
 async Task<IResult> HandleSpeechGeneration(
@@ -101,7 +103,9 @@ async Task<IResult> HandleSpeechGeneration(
 	if (req.Speed != 1.0f)
 		return Results.BadRequest(new { Error = "Only a speed of 1.0 is supported." });
 
-	var cache = context.RequestServices.GetRequiredService<ConcurrentDictionary<string, IoBindingState>>();
+	var cache = context.RequestServices.GetRequiredService<
+		ConcurrentDictionary<string, IoBindingState>
+	>();
 	var engine = context.RequestServices.GetRequiredService<TtsEngine>();
 	var semaphore = context.RequestServices.GetRequiredService<SemaphoreSlim>();
 

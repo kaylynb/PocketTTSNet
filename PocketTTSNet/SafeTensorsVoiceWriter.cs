@@ -70,7 +70,7 @@ public static class SafeTensorsVoiceWriter
 					if (n == 0)
 						continue;
 					tensors[entry.Path] = new SafeTensorData("F32", [n], new byte[n * 4]);
-				 continue;
+					continue;
 				}
 
 				case "cache":
@@ -114,7 +114,7 @@ public static class SafeTensorsVoiceWriter
 						entry.Shape[4],
 					};
 					tensors[entry.Path] = new SafeTensorData("F32", truncShape, truncBytes);
-				 continue;
+					continue;
 				}
 			}
 		}
@@ -125,9 +125,10 @@ public static class SafeTensorsVoiceWriter
 	private static T[]? ReadTypedBuffer<T>(IoBindingState state, StateEntry entry)
 		where T : unmanaged
 	{
-		var bf = typeof(IoBindingState)
-			.GetField("_stateBuffers", BindingFlags.NonPublic | BindingFlags.Instance)!
-			.GetValue(state) as Dictionary<string, IOrtValueBuffer>;
+		var bf =
+			typeof(IoBindingState)
+				.GetField("_stateBuffers", BindingFlags.NonPublic | BindingFlags.Instance)!
+				.GetValue(state) as Dictionary<string, IOrtValueBuffer>;
 		if (bf == null || !bf.TryGetValue(entry.InputName, out var buffer))
 			return null;
 		if (buffer is not OrtValueBuffer<T> typed)
