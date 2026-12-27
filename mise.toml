@@ -1,22 +1,21 @@
 [tools]
-dotnet = "10"
+dotnet = "11"
 
-[settings]
-windows_default_inline_shell_args = "pwsh -NoProfile -Command"
+# Tasks are implemented in tasks.cs (a .NET file-based app) so arguments are passed
+# directly to processes without shell-specific quoting. Extra args are forwarded,
+# e.g. `mise run test -- --filter TextChunker`.
 
 [tasks.genref]
-run = '''dotnet run --project PocketTTSNet.Cli -- generate --text "Unfortunately, given the connection of the alloy with the Overlord's Edict of Storms, the blood will need to come from a ruler. Royal blood. Enough to fill a tub. And what with Kyros' forces reaping the Tiers of their rulers, it's a component in short supply." --voice reference_sample.wav --seed 42'''
-run_windows = '''dotnet run --project PocketTTSNet.Cli -- generate --text 'Unfortunately, given the connection of the alloy with the Overlord''s Edict of Storms, the blood will need to come from a ruler. Royal blood. Enough to fill a tub. And what with Kyros'' forces reaping the Tiers of their rulers, it''s a component in short supply.' --voice reference_sample.wav --seed 42'''
+run = "dotnet run tasks.cs -- genref"
 
 [tasks.test]
-run = "dotnet test"
+run = "dotnet run tasks.cs -- test"
 
 [tasks.bench]
-run = 'dotnet run --project PocketTTSNet.Benchmarks -c Release -- -f "*"'
-run_windows = "dotnet run --project PocketTTSNet.Benchmarks -c Release -- -f '*'"
+run = "dotnet run tasks.cs -- bench"
 
 [tasks.api]
-run = "dotnet run --project PocketTTSNet.Api -c Release"
+run = "dotnet run tasks.cs -- api"
 
 [tasks.format]
-run = "dotnet tool run csharpier format ."
+run = "dotnet run tasks.cs -- format"
