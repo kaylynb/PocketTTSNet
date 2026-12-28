@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using TUnit.Assertions;
+using TUnit.Core;
 
 namespace PocketTTSNet.Tests;
 
@@ -12,7 +14,7 @@ internal static class Reference
 	/// <summary>Models the parity tests run on: the default model and a small one.</summary>
 	public static readonly string[] Languages = ["english_2026-10", "english_7m_2026-10"];
 
-	public static TheoryData<string> LanguageData() => new(Languages);
+	public static IEnumerable<string> LanguageData() => Languages;
 
 	private static readonly string? Root = Find();
 
@@ -31,9 +33,12 @@ internal static class Reference
 	{
 		var path = Root is null ? null : Path.Combine(Root, language, name);
 		if (path is null || !File.Exists(path))
-			Assert.Skip(
+		{
+			Skip.Test(
 				$"Reference data {language}/{name} not found; run tools/reference/dump_reference.py --language {language}."
 			);
+			throw new InvalidOperationException("unreachable");
+		}
 		return path;
 	}
 
@@ -57,7 +62,10 @@ internal static class Reference
 	/// <summary>Largest absolute difference relative to the largest reference magnitude.</summary>
 	public static double RelativeError(ReadOnlySpan<float> expected, ReadOnlySpan<float> actual)
 	{
-		Assert.Equal(expected.Length, actual.Length);
+		if (expected.Length != actual.Length)
+			throw new ArgumentException(
+				$"Lengths differ: expected {expected.Length}, actual {actual.Length}."
+			);
 		double maxDiff = 0,
 			maxRef = 1e-12;
 		for (var i = 0; i < expected.Length; i++)
@@ -68,15 +76,19 @@ internal static class Reference
 		return maxDiff / maxRef;
 	}
 
-	public static void AssertClose(
-		ReadOnlySpan<float> expected,
-		ReadOnlySpan<float> actual,
+	public static async Task AssertClose(
+		ReadOnlyMemory<float> expected,
+		ReadOnlyMemory<float> actual,
 		double tolerance,
 		string what
 	)
 	{
-		var err = RelativeError(expected, actual);
-		Assert.True(err <= tolerance, $"{what}: relative error {err:E3} > {tolerance:E1}");
+		await Assert.That(actual.Length).IsEqualTo(expected.Length);
+		var err = RelativeError(expected.Span, actual.Span);
+		await Assert
+			.That(err)
+			.IsLessThanOrEqualTo(tolerance)
+			.Because($"{what}: relative error {err:E3} > {tolerance:E1}");
 	}
 
 	public static float[] Row(float[] data, int row, int cols) =>

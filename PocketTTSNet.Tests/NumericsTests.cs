@@ -1,18 +1,22 @@
 using PocketTTSNet.Numerics;
+using TUnit.Assertions.Enums;
+using TUnit.Core;
 
 namespace PocketTTSNet.Tests;
 
 public class NumericsTests
 {
-	[Theory]
-	[InlineData(1, 1, 1)]
-	[InlineData(1, 7, 5)]
-	[InlineData(3, 33, 9)]
-	[InlineData(2, 64, 4)]
-	[InlineData(17, 130, 67)]
-	[InlineData(64, 512, 300)]
-	[InlineData(1, 1024, 4096)]
-	public void MatMulTransBMatchesNaive(int m, int k, int n)
+	private const string Int8ParallelKey = "GemmInt8";
+
+	[Test]
+	[Arguments(1, 1, 1)]
+	[Arguments(1, 7, 5)]
+	[Arguments(3, 33, 9)]
+	[Arguments(2, 64, 4)]
+	[Arguments(17, 130, 67)]
+	[Arguments(64, 512, 300)]
+	[Arguments(1, 1024, 4096)]
+	public async Task MatMulTransBMatchesNaive(int m, int k, int n)
 	{
 		var rnd = new Random(m * 1000 + k * 10 + n);
 		var a = Enumerable.Range(0, m * k).Select(_ => (float)rnd.NextDouble() - 0.5f).ToArray();
@@ -20,80 +24,97 @@ public class NumericsTests
 		var bias = Enumerable.Range(0, n).Select(_ => (float)rnd.NextDouble()).ToArray();
 		var c = new float[m * n];
 		Gemm.MatMulTransB(a, m, k, b, n, c, bias);
+		double worst = 0,
+			worstExpected = 0,
+			worstActual = 0;
+		int worstI = 0,
+			worstJ = 0;
 		for (var i = 0; i < m; i++)
 		for (var j = 0; j < n; j++)
 		{
 			double expected = bias[j];
 			for (var p = 0; p < k; p++)
 				expected += (double)a[i * k + p] * b[j * k + p];
-			Assert.True(
-				Math.Abs(expected - c[i * n + j]) < 1e-3,
-				$"c[{i},{j}] = {c[i * n + j]}, expected {expected}"
-			);
+			var diff = Math.Abs(expected - c[i * n + j]);
+			if (diff > worst)
+			{
+				worst = diff;
+				worstI = i;
+				worstJ = j;
+				worstExpected = expected;
+				worstActual = c[i * n + j];
+			}
 		}
+		await Assert
+			.That(worst)
+			.IsLessThan(1e-3)
+			.Because($"c[{worstI},{worstJ}] = {worstActual}, expected {worstExpected}");
 	}
 
-	[Fact]
-	public void LayerNormAndActivations()
+	[Test]
+	public async Task LayerNormAndActivations()
 	{
 		float[] x = [1, 2, 3, 4];
 		var y = new float[4];
 		Ops.LayerNorm(x, y, 1, 4, default, default, 0);
-		Assert.Equal(0f, y.Sum(), 5);
-		Assert.Equal(1f, y.Select(v => v * v).Average(), 4);
+		await Assert.That(y.Sum()).IsEqualTo(0f).Within(1e-5f);
+		await Assert.That(y.Select(v => v * v).Average()).IsEqualTo(1f).Within(1e-4f);
 
 		float[] e = [-1, 0, 2];
 		Ops.Elu(e, e);
-		Assert.Equal(MathF.Exp(-1) - 1, e[0], 6);
-		Assert.Equal(0f, e[1]);
-		Assert.Equal(2f, e[2]);
+		await Assert.That(e[0]).IsEqualTo(MathF.Exp(-1) - 1).Within(1e-6f);
+		await Assert.That(e[1]).IsEqualTo(0f);
+		await Assert.That(e[2]).IsEqualTo(2f);
 
 		float[] s = [-2, 0, 3];
 		Ops.Silu(s, s);
-		Assert.Equal(-2f / (1 + MathF.Exp(2)), s[0], 6);
-		Assert.Equal(3f / (1 + MathF.Exp(-3)), s[2], 6);
+		await Assert.That(s[0]).IsEqualTo(-2f / (1 + MathF.Exp(2))).Within(1e-6f);
+		await Assert.That(s[2]).IsEqualTo(3f / (1 + MathF.Exp(-3))).Within(1e-6f);
 	}
 
-	[Fact]
-	public void SoftmaxIsStableForLargeLogits()
+	[Test]
+	public async Task SoftmaxIsStableForLargeLogits()
 	{
 		float[] x = [1000f, 1001f, 999f];
 		Ops.SoftmaxInPlace(x);
-		Assert.All(x, v => Assert.False(float.IsNaN(v)));
-		Assert.Equal(1f, x.Sum(), 5);
-		Assert.True(x[1] > x[0] && x[0] > x[2]);
+		await Assert.That(x).All(v => !float.IsNaN(v));
+		await Assert.That(x.Sum()).IsEqualTo(1f).Within(1e-5f);
+		await Assert.That(x[1] > x[0] && x[0] > x[2]).IsTrue();
 	}
 
-	[Fact]
-	public void EndOnPauseCutsTrailingSilenceAndAppendsPause()
+	[Test]
+	public async Task EndOnPauseCutsTrailingSilenceAndAppendsPause()
 	{
 		const int sr = 1000;
 		var wav = new float[2000];
 		for (var i = 0; i < 1000; i++)
 			wav[i] = MathF.Sin(i * 0.3f);
 		var result = AudioPrompt.EndOnPause(wav, sr);
-		Assert.Equal(1000 + 80, result.Length);
-		Assert.Equal(0f, result[^1]);
-		Assert.Equal(0f, result[999]);
+		await Assert.That(result.Length).IsEqualTo(1000 + 80);
+		await Assert.That(result[^1]).IsEqualTo(0f);
+		await Assert.That(result[999]).IsEqualTo(0f);
 	}
 
-	[Fact]
-	public void TruncateKeepsOnlyTheFirstThirtySeconds()
+	[Test]
+	public async Task TruncateKeepsOnlyTheFirstThirtySeconds()
 	{
 		var wav = Enumerable.Repeat(1f, 1000).ToArray();
 		var truncated = AudioPrompt.Truncate(wav, sampleRate: 10, maxSeconds: 30).ToArray();
-		Assert.Equal(300, truncated.Length);
+		await Assert.That(truncated.Length).IsEqualTo(300);
 		var shortWav = new float[100];
-		Assert.Equal(100, AudioPrompt.Truncate(shortWav, sampleRate: 10, maxSeconds: 30).Length);
+		await Assert
+			.That(AudioPrompt.Truncate(shortWav, sampleRate: 10, maxSeconds: 30).Length)
+			.IsEqualTo(100);
 	}
 
-	[Theory]
-	[InlineData(1, 1024, 64, true)]
-	[InlineData(3, 37, 9, true)]
-	[InlineData(130, 224, 67, true)]
-	[InlineData(1, 1024, 64, false)]
-	[InlineData(3, 37, 9, false)]
-	public void Int8MatMulIsCloseToFloat(int m, int k, int n, bool avx2)
+	[Test]
+	[Arguments(1, 1024, 64, true)]
+	[Arguments(3, 37, 9, true)]
+	[Arguments(130, 224, 67, true)]
+	[Arguments(1, 1024, 64, false)]
+	[Arguments(3, 37, 9, false)]
+	[NotInParallel(Int8ParallelKey)]
+	public async Task Int8MatMulIsCloseToFloat(int m, int k, int n, bool avx2)
 	{
 		var previous = GemmInt8.UseAvx2;
 		GemmInt8.UseAvx2 = avx2 && previous;
@@ -116,11 +137,15 @@ public class NumericsTests
 			GemmInt8.MatMulTransB(a, m, k, q, scales, n, actual, bias);
 			// Error of int8 rounding on both operands: a few percent of the output's spread.
 			var spread = expected.Select(v => Math.Abs(v)).Max();
+			var limit = 0.03f * spread + 1e-4f;
 			for (var i = 0; i < expected.Length; i++)
-				Assert.True(
-					Math.Abs(expected[i] - actual[i]) < 0.03 * spread + 1e-4,
-					$"[{i}] {actual[i]} vs {expected[i]}"
-				);
+			{
+				var diff = MathF.Abs(expected[i] - actual[i]);
+				await Assert
+					.That(diff)
+					.IsLessThan(limit)
+					.Because($"[{i}] {actual[i]} vs {expected[i]}");
+			}
 		}
 		finally
 		{
@@ -128,21 +153,24 @@ public class NumericsTests
 		}
 	}
 
-	[Fact]
-	public void Int8QuantizationRoundTrips()
+	[Test]
+	public async Task Int8QuantizationRoundTrips()
 	{
 		float[] w = [0.5f, -1f, 0.25f, 0f, 0f, 0f];
 		var (q, scales) = GemmInt8.QuantizeRows(w, 2, 3);
-		Assert.Equal([64, -127, 32, 0, 0, 0], q.Select(v => (int)v));
-		Assert.Equal(1f / 127.5f, scales[0], 6);
-		Assert.Equal(0f, scales[1]);
+		await Assert
+			.That(q.Select(v => (int)v))
+			.IsEquivalentTo([64, -127, 32, 0, 0, 0], CollectionOrdering.Matching);
+		await Assert.That(scales[0]).IsEqualTo(1f / 127.5f).Within(1e-6f);
+		await Assert.That(scales[1]).IsEqualTo(0f);
 	}
 
-	[Theory]
-	[InlineData(18, 1024, 1024, true)]
-	[InlineData(18, 224, 672, false)]
-	[InlineData(3, 37, 9, true)]
-	public void Int8MatMulMatchesIntegerAccumulation(int m, int k, int n, bool avx2)
+	[Test]
+	[Arguments(18, 1024, 1024, true)]
+	[Arguments(18, 224, 672, false)]
+	[Arguments(3, 37, 9, true)]
+	[NotInParallel(Int8ParallelKey)]
+	public async Task Int8MatMulMatchesIntegerAccumulation(int m, int k, int n, bool avx2)
 	{
 		var previous = GemmInt8.UseAvx2;
 		GemmInt8.UseAvx2 = avx2 && previous;
@@ -169,7 +197,7 @@ public class NumericsTests
 				for (var p = 0; p < k; p++)
 					dot += qa[i * k + p] * qb[j * k + p];
 				var expected = dot * sa[i] * sb[j] + bias[j];
-				Assert.Equal(expected, actual[i * n + j]);
+				await Assert.That(actual[i * n + j]).IsEqualTo(expected).Because($"[{i},{j}]");
 			}
 		}
 		finally

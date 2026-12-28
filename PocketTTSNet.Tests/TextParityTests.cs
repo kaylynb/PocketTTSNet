@@ -1,5 +1,8 @@
 using System.Text.Json;
 using PocketTTSNet.Text;
+using TUnit.Assertions;
+using TUnit.Assertions.Enums;
+using TUnit.Core;
 
 namespace PocketTTSNet.Tests;
 
@@ -28,9 +31,9 @@ public class TextParityTests
 	private static List<string> Strings(JsonElement e) =>
 		[.. e.EnumerateArray().Select(x => x.GetString()!)];
 
-	[Theory]
-	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
-	public void EncodeAndDecodeMatchUpstream(string language)
+	[Test]
+	[MethodDataSource(typeof(Reference), nameof(Reference.LanguageData))]
+	public async Task EncodeAndDecodeMatchUpstream(string language)
 	{
 		var cases = Cases(language);
 		var tokenizer = LoadTokenizer(language);
@@ -38,18 +41,21 @@ public class TextParityTests
 		{
 			var text = c.GetProperty("text").GetString()!;
 			var ids = Ints(c.GetProperty("ids"));
-			Assert.Equal(ids, tokenizer.Encode(text));
-			Assert.Equal(c.GetProperty("decoded").GetString(), tokenizer.Decode(ids));
-			Assert.Equal(
-				Strings(c.GetProperty("pieces")),
-				ids.Select(i => tokenizer.Decode([i])).ToList()
-			);
+			await Assert
+				.That(tokenizer.Encode(text))
+				.IsEquivalentTo(ids, CollectionOrdering.Matching);
+			await Assert
+				.That(tokenizer.Decode(ids))
+				.IsEqualTo(c.GetProperty("decoded").GetString());
+			await Assert
+				.That(ids.Select(i => tokenizer.Decode([i])).ToList())
+				.IsEquivalentTo(Strings(c.GetProperty("pieces")), CollectionOrdering.Matching);
 		}
 	}
 
-	[Theory]
-	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
-	public void PrepareTextPromptMatchesUpstream(string language)
+	[Test]
+	[MethodDataSource(typeof(Reference), nameof(Reference.LanguageData))]
+	public async Task PrepareTextPromptMatchesUpstream(string language)
 	{
 		var options = TextOptions.FromConfig(ModelConfig.FromLanguage(language));
 		foreach (var c in Cases(language))
@@ -58,14 +64,14 @@ public class TextParityTests
 				c.GetProperty("text").GetString()!,
 				options
 			);
-			Assert.Equal(c.GetProperty("prepared").GetString(), prepared);
-			Assert.Equal(c.GetProperty("frames_after_eos_guess").GetInt32(), frames);
+			await Assert.That(prepared).IsEqualTo(c.GetProperty("prepared").GetString());
+			await Assert.That(frames).IsEqualTo(c.GetProperty("frames_after_eos_guess").GetInt32());
 		}
 	}
 
-	[Theory]
-	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
-	public void ChunkingMatchesUpstream(string language)
+	[Test]
+	[MethodDataSource(typeof(Reference), nameof(Reference.LanguageData))]
+	public async Task ChunkingMatchesUpstream(string language)
 	{
 		var cases = Cases(language);
 		var tokenizer = LoadTokenizer(language);
@@ -73,18 +79,19 @@ public class TextParityTests
 		foreach (var c in cases)
 		{
 			var text = c.GetProperty("text").GetString()!;
-			Assert.Equal(
-				Strings(c.GetProperty("chunks")),
-				TextChunking.SplitIntoBestSentences(tokenizer, text, 50, options)
-			);
-			Assert.Equal(
-				Strings(c.GetProperty("chunks_small")),
-				TextChunking.SplitIntoBestSentences(tokenizer, text, 12, options)
-			);
+			await Assert
+				.That(TextChunking.SplitIntoBestSentences(tokenizer, text, 50, options))
+				.IsEquivalentTo(Strings(c.GetProperty("chunks")), CollectionOrdering.Matching);
+			await Assert
+				.That(TextChunking.SplitIntoBestSentences(tokenizer, text, 12, options))
+				.IsEquivalentTo(
+					Strings(c.GetProperty("chunks_small")),
+					CollectionOrdering.Matching
+				);
 		}
 	}
 
-	[Fact]
+	[Test]
 	public void EmptyPromptThrows()
 	{
 		Assert.Throws<ArgumentException>(() =>
@@ -92,38 +99,45 @@ public class TextParityTests
 		);
 	}
 
-	[Theory]
-	[InlineData("hello", "Hello.")]
-	[InlineData("\"hello,\" she said", "\"Hello,\" she said.")]
-	[InlineData("wait,", "Wait.")]
-	[InlineData("(really?)", "(Really?)")]
-	[InlineData("one two three -", "One two three.")]
-	public void TerminalPunctuationAndCapitalization(string input, string expected)
+	[Test]
+	[Arguments("hello", "Hello.")]
+	[Arguments("\"hello,\" she said", "\"Hello,\" she said.")]
+	[Arguments("wait,", "Wait.")]
+	[Arguments("(really?)", "(Really?)")]
+	[Arguments("one two three -", "One two three.")]
+	public async Task TerminalPunctuationAndCapitalization(string input, string expected)
 	{
-		Assert.Equal(expected, TextChunking.PrepareTextPrompt(input, new TextOptions()).Text);
+		await Assert
+			.That(TextChunking.PrepareTextPrompt(input, new TextOptions()).Text)
+			.IsEqualTo(expected);
 	}
 
-	[Fact]
-	public void SemicolonsAndShortPadding()
+	[Test]
+	public async Task SemicolonsAndShortPadding()
 	{
 		var options = new TextOptions
 		{
 			RemoveSemicolons = true,
 			PadWithSpacesForShortInputs = true,
 		};
-		Assert.Equal("        A, b.", TextChunking.PrepareTextPrompt("a; b", options).Text);
+		await Assert
+			.That(TextChunking.PrepareTextPrompt("a; b", options).Text)
+			.IsEqualTo("        A, b.");
 	}
 
-	[Fact]
-	public void EveryEmbeddedConfigParses()
+	[Test]
+	public async Task EveryEmbeddedConfigParses()
 	{
-		Assert.NotEmpty(ModelConfig.AvailableLanguages);
+		await Assert.That(ModelConfig.AvailableLanguages).IsNotEmpty();
 		foreach (var language in ModelConfig.AvailableLanguages)
 		{
 			var config = ModelConfig.FromLanguage(language);
-			Assert.True(config.FlowLm.Transformer.DModel > 0, language);
-			Assert.True(config.Mimi.Seanet.NFilters > 0, language);
-			Assert.False(string.IsNullOrEmpty(config.FlowLm.LookupTable.TokenizerPath), language);
+			await Assert.That(config.FlowLm.Transformer.DModel > 0).IsTrue().Because(language);
+			await Assert.That(config.Mimi.Seanet.NFilters > 0).IsTrue().Because(language);
+			await Assert
+				.That(!string.IsNullOrEmpty(config.FlowLm.LookupTable.TokenizerPath))
+				.IsTrue()
+				.Because(language);
 		}
 	}
 }
