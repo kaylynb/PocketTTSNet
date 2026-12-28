@@ -3,6 +3,17 @@ namespace PocketTTSNet;
 /// <summary>Voice prompt preparation (<c>pocket_tts/data/audio_utils.py</c>).</summary>
 public static class AudioPrompt
 {
+	/// <summary>Limits audio to its first <paramref name="maxSeconds"/> seconds.</summary>
+	public static ReadOnlySpan<float> Truncate(
+		ReadOnlySpan<float> wav,
+		int sampleRate,
+		double maxSeconds = 30.0
+	)
+	{
+		var max = (int)Math.Min(wav.Length, Math.Max(0.0, maxSeconds) * sampleRate);
+		return max >= wav.Length ? wav : wav[..max];
+	}
+
 	/// <summary>
 	/// Ends a voice prompt on exactly <paramref name="pauseSec"/> of silence: trailing frames more
 	/// than <paramref name="floorDb"/> below the loudest 20 ms frame are cut, the last

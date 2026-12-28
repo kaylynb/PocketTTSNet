@@ -12,6 +12,8 @@ Writes, per language:
                                  of every step and the step outputs (latents, EOS logits, backbone)
                                  plus the Mimi decoding of those latents
     <lang>/encode.safetensors    a voice prompt encoded from audio and the flow LM state it gives
+    <lang>/teacher_force.safetensors  a multi-chunk generation with teacher_force_previous_chunk,
+                                       at temperature 0 so it is deterministic
 """
 
 import argparse
@@ -241,6 +243,32 @@ def dump_encode(model: TTSModel, audio_path: Path, out_dir: Path):
     print(f"encode: {raw.shape[-1]} samples -> {latent.shape[1]} frames")
 
 
+@torch.no_grad()
+def dump_teacher_force(model: TTSModel, voice: str, out_dir: Path, text: str, max_tokens: int):
+    # Temperature 0 makes the noise exactly zero, so this is deterministic without replaying RNG.
+    previous_temp = model.temp
+    model.temp = 0.0
+    try:
+        voice_state = model.get_state_for_audio_prompt(voice)
+        chunks = list(
+            model.generate_audio_stream(
+                model_state=voice_state,
+                text_to_generate=text,
+                max_tokens=max_tokens,
+                teacher_force_previous_chunk=True,
+            )
+        )
+        audio = torch.cat(chunks, dim=0)
+    finally:
+        model.temp = previous_temp
+    save_file(
+        {"audio": audio.contiguous()},
+        out_dir / "teacher_force.safetensors",
+        metadata={"text": text, "max_tokens": str(max_tokens)},
+    )
+    print(f"teacher_force: {audio.numel()} samples")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=Path("artifacts/reference"))
@@ -259,6 +287,7 @@ def main():
         dump_generate(model, args.voice, out_dir, args.seed)
         if args.audio.exists():
             dump_encode(model, args.audio, out_dir)
+        dump_teacher_force(model, args.voice, out_dir, TEXT_CASES[2], max_tokens=12)
 
 
 if __name__ == "__main__":

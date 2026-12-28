@@ -188,6 +188,32 @@ public class ModelParityTests
 
 	[Theory]
 	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
+	public async Task TeacherForcedChunksMatchReference(string language)
+	{
+		var model = await Reference.ModelAsync(language);
+		using var reference = Reference.Open(language, "teacher_force.safetensors");
+		var voice = await model.LoadVoiceAsync("alba", ct: TestContext.Current.CancellationToken);
+		var audio = model.Generate(
+			reference.Metadata["text"],
+			voice,
+			new GenerationOptions
+			{
+				Temperature = 0f,
+				MaxTokensPerChunk = 12,
+				TeacherForcePreviousChunk = true,
+			},
+			TestContext.Current.CancellationToken
+		);
+		Reference.AssertClose(
+			reference.ReadAsFloat32("audio"),
+			audio,
+			5e-3,
+			"teacher forced audio"
+		);
+	}
+
+	[Theory]
+	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
 	public async Task VoiceStateRoundTrips(string language)
 	{
 		var model = await Reference.ModelAsync(language);

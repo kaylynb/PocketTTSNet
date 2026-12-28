@@ -327,11 +327,32 @@ internal sealed class FlowLmModel
 		return cond;
 	}
 
-	/// <summary>Feeds conditioning (text or voice) through the backbone, filling the KV caches.</summary>
-	public void Prompt(Mat conditioning, StreamState state)
+	/// <summary>
+	/// Feeds conditioning (text or voice) through the backbone, filling the KV caches. With
+	/// <paramref name="forcedLatents"/>, also prefills BOS followed by all but the last of those
+	/// latent frames after the conditioning, as upstream's teacher forcing does.
+	/// </summary>
+	public void Prompt(
+		Mat conditioning,
+		StreamState state,
+		IReadOnlyList<float[]>? forcedLatents = null
+	)
 	{
-		using var x = Mat.From(conditioning.Span, conditioning.Rows, conditioning.Cols);
-		_transformer.Forward(x, state);
+		var n = forcedLatents?.Count ?? 0;
+		if (n == 0)
+		{
+			using var x = Mat.From(conditioning.Span, conditioning.Rows, conditioning.Cols);
+			_transformer.Forward(x, state);
+			return;
+		}
+		using var seq = Mat.Rent(conditioning.Rows + n, Dim);
+		conditioning.Span.CopyTo(seq.Span[..conditioning.Span.Length]);
+		for (var i = 0; i < n; i++)
+		{
+			var input = i == 0 ? BosEmb : forcedLatents![i - 1];
+			_inputLinear.Forward(input, 1, seq.Row(conditioning.Rows + i));
+		}
+		_transformer.Forward(seq, state);
 	}
 
 	/// <summary>

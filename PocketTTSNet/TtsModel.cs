@@ -41,8 +41,18 @@ public sealed record GenerationOptions
 	/// <summary>Steps of the sampler head (LSD / flow matching).</summary>
 	public int DecodeSteps { get; init; } = 1;
 
-	/// <summary>Long texts are generated in chunks of at most this many tokens.</summary>
-	public int MaxTokensPerChunk { get; init; } = 50;
+	/// <summary>
+	/// Long texts are generated in chunks of at most this many tokens. Defaults to 50, or 25
+	/// when <see cref="TeacherForcePreviousChunk"/> is set.
+	/// </summary>
+	public int? MaxTokensPerChunk { get; init; }
+
+	/// <summary>
+	/// Generates each chunk after the first as a continuation of the previous chunk: it is
+	/// conditioned on the previous chunk's text and generated latents (teacher-forced), and its
+	/// audio decoder is warmed up on the end of the previous chunk. Defaults to false.
+	/// </summary>
+	public bool TeacherForcePreviousChunk { get; init; }
 
 	/// <summary>Truncates the noise to [-clamp, clamp] when set.</summary>
 	public float? NoiseClamp { get; init; }
@@ -63,6 +73,10 @@ public sealed class TtsModel
 	private const double TokensPerSecondEstimate = 3.0;
 	private const double GenSecondsPadding = 2.0;
 	private const int MinFramesBeforeEos = 6;
+	private const int MaxTokensPerChunkDefault = 50;
+	private const int MaxTokensPerChunkTeacherForced = 25;
+	private const int DecoderWarmupFrames = 12;
+	private const double MaxVoicePromptSeconds = 30.0;
 
 	private readonly ILogger _logger;
 	internal FlowLmModel FlowLm { get; }
@@ -219,22 +233,32 @@ public sealed class TtsModel
 
 	/// <summary>
 	/// Builds a voice state from mono audio at <see cref="SampleRate"/>: the prompt is cut to end
-	/// on a short pause, encoded with Mimi and fed to the flow LM.
+	/// on a short pause, encoded with Mimi and fed to the flow LM. With <paramref name="truncate"/>,
+	/// only the first 30 seconds of audio are used.
 	/// </summary>
-	public VoiceState CreateVoice(ReadOnlySpan<float> audio)
+	public VoiceState CreateVoice(ReadOnlySpan<float> audio, bool truncate = false)
 	{
 		if (!HasVoiceCloning)
 			throw new InvalidOperationException(
 				"Voice cloning needs the gated weights (https://huggingface.co/kyutai/pocket-tts): accept the terms "
 					+ "and set HF_TOKEN, or use a predefined voice."
 			);
-		return CreateVoiceUnchecked(audio);
+		return CreateVoiceUnchecked(audio, truncate);
 	}
 
-	internal VoiceState CreateVoiceUnchecked(ReadOnlySpan<float> audio)
+	internal VoiceState CreateVoiceUnchecked(ReadOnlySpan<float> audio, bool truncate = false)
 	{
 		var sw = Stopwatch.StartNew();
-		var prompt = AudioPrompt.EndOnPause(audio, SampleRate);
+		var prompt = truncate
+			? AudioPrompt.Truncate(audio, SampleRate, MaxVoicePromptSeconds)
+			: audio;
+		if (prompt.Length < audio.Length)
+			_logger.LogInformation(
+				"Audio truncated to the first {Seconds} seconds ({Samples} samples)",
+				MaxVoicePromptSeconds,
+				prompt.Length
+			);
+		prompt = AudioPrompt.EndOnPause(prompt, SampleRate);
 		var latents = Mimi.Encode(prompt, out var frames);
 		var state = PromptVoiceLatents(latents, frames);
 		_logger.LogInformation(
@@ -261,6 +285,7 @@ public sealed class TtsModel
 	public async Task<VoiceState> LoadVoiceAsync(
 		string voice,
 		Func<string, float[]>? audioLoader = null,
+		bool truncate = false,
 		ModelStore? store = null,
 		CancellationToken ct = default
 	)
@@ -290,14 +315,14 @@ public sealed class TtsModel
 			);
 		var local = await store.ResolveAsync(voice, ct).ConfigureAwait(false);
 		var audio = audioLoader(local);
-		return await Task.Run(() => CreateVoice(audio), ct).ConfigureAwait(false);
+		return await Task.Run(() => CreateVoice(audio, truncate), ct).ConfigureAwait(false);
 	}
 
 	// ----------------------------------------------------------------------------------------
 	// Generation
 
 	/// <summary>Splits text into the chunks generated one at a time.</summary>
-	public List<string> SplitText(string text, int maxTokens = 50) =>
+	public List<string> SplitText(string text, int maxTokens = MaxTokensPerChunkDefault) =>
 		TextChunking.SplitIntoBestSentences(Tokenizer, text, maxTokens, TextOptions);
 
 	/// <summary>Generates the whole audio of <paramref name="text"/>.</summary>
@@ -324,18 +349,49 @@ public sealed class TtsModel
 	{
 		options ??= new GenerationOptions();
 		var noise = options.Noise ?? new GaussianNoise(options.Seed);
-		foreach (var chunk in SplitText(text, options.MaxTokensPerChunk))
+		var maxTokens = options.MaxTokensPerChunk
+			?? (
+				options.TeacherForcePreviousChunk
+					? MaxTokensPerChunkTeacherForced
+					: MaxTokensPerChunkDefault
+			);
+		string? previousChunk = null;
+		List<float[]>? previousLatents = null;
+		foreach (var chunk in SplitText(text, maxTokens))
 		{
-			var (prepared, _) = TextChunking.PrepareTextPrompt(chunk, TextOptions);
+			var forced =
+				options.TeacherForcePreviousChunk
+				&& previousChunk != null
+				&& previousLatents is { Count: > 0 }
+					? previousLatents
+					: null;
+			var textToPrepare = forced != null ? $"{previousChunk} {chunk}" : chunk;
+			var (prepared, _) = TextChunking.PrepareTextPrompt(textToPrepare, TextOptions);
+			// The EOS delay guess depends on the current chunk only.
 			var (_, guess) = TextChunking.PrepareTextPrompt(chunk, TextOptions);
 			var framesAfterEos = options.FramesAfterEos
 				?? Config.ModelRecommendedFramesAfterEos
 				?? guess + 2;
+			List<float[]>? generated = options.TeacherForcePreviousChunk ? [] : null;
 			await foreach (
-				var audio in GenerateChunkAsync(prepared, voice, options, noise, framesAfterEos, ct)
+				var audio in GenerateChunkAsync(
+						prepared,
+						voice,
+						options,
+						noise,
+						framesAfterEos,
+						forced,
+						generated,
+						ct
+					)
 					.ConfigureAwait(false)
 			)
 				yield return audio;
+			if (options.TeacherForcePreviousChunk)
+			{
+				previousChunk = chunk;
+				previousLatents = generated;
+			}
 		}
 	}
 
@@ -371,6 +427,8 @@ public sealed class TtsModel
 		GenerationOptions options,
 		INoiseSource noise,
 		int framesAfterEos,
+		IReadOnlyList<float[]>? forcedLatents,
+		List<float[]>? generatedLatents,
 		[EnumeratorCancellation] CancellationToken ct
 	)
 	{
@@ -395,7 +453,9 @@ public sealed class TtsModel
 						noise,
 						framesAfterEos,
 						latents.Writer,
-						token
+						token,
+						forcedLatents,
+						generatedLatents
 					);
 					latents.Writer.TryComplete();
 				}
@@ -411,7 +471,7 @@ public sealed class TtsModel
 			{
 				try
 				{
-					await DecodeLatentsAsync(latents.Reader, audio.Writer, token)
+					await DecodeLatentsAsync(latents.Reader, audio.Writer, token, forcedLatents)
 						.ConfigureAwait(false);
 					audio.Writer.TryComplete();
 				}
@@ -446,7 +506,9 @@ public sealed class TtsModel
 		INoiseSource noise,
 		int framesAfterEos,
 		ChannelWriter<float[]> output,
-		CancellationToken ct
+		CancellationToken ct,
+		IReadOnlyList<float[]>? forcedLatents = null,
+		List<float[]>? generatedLatents = null
 	)
 	{
 		var temperature = options.Temperature ?? Config.DefaultTemperature;
@@ -454,19 +516,24 @@ public sealed class TtsModel
 		var state = voice.CloneState();
 		var tokens = Tokenizer.Encode(prepared);
 		var maxGenLen = EstimateMaxGenLen(tokens.Count);
+		var nForced = forcedLatents?.Count ?? 0;
 
 		var sw = Stopwatch.StartNew();
 		using (var cond = FlowLm.EmbedTokens(tokens))
-			FlowLm.Prompt(cond, state);
+			FlowLm.Prompt(cond, state, nForced > 0 ? forcedLatents : null);
 		_logger.LogDebug(
-			"Prompted {Tokens} tokens in {Ms} ms",
+			"Prompted {Tokens} tokens and {Forced} forced frames in {Ms} ms",
 			tokens.Count,
+			nForced,
 			sw.ElapsedMilliseconds
 		);
 
 		var std = MathF.Sqrt(temperature);
 		var latent = new float[FlowLm.LatentDim];
-		Array.Fill(latent, float.NaN);
+		if (nForced > 0)
+			forcedLatents![nForced - 1].CopyTo(latent, 0);
+		else
+			Array.Fill(latent, float.NaN);
 		int? eosStep = null;
 		var step = 0;
 		sw.Restart();
@@ -481,6 +548,7 @@ public sealed class TtsModel
 			var z = new float[FlowLm.LatentDim];
 			FillNoise(noise, z, std, options.NoiseClamp);
 			latent = FlowLm.Sample(backbone, z, options.DecodeSteps);
+			generatedLatents?.Add(latent);
 			output.TryWrite(latent);
 		}
 		if (eosStep == null)
@@ -515,12 +583,25 @@ public sealed class TtsModel
 	internal async Task DecodeLatentsAsync(
 		ChannelReader<float[]> latents,
 		ChannelWriter<float[]> audio,
-		CancellationToken ct
+		CancellationToken ct,
+		IReadOnlyList<float[]>? warmupLatents = null
 	)
 	{
 		var state = Mimi.CreateDecoderState();
 		var fadeIn = SampleRate / 200;
 		var first = true;
+		if (warmupLatents is { Count: > 0 })
+		{
+			// Continue the previous chunk's decoder state without emitting the warmup audio.
+			var start = Math.Max(0, warmupLatents.Count - DecoderWarmupFrames);
+			var warmup = new List<float[]>(warmupLatents.Count - start);
+			for (var i = start; i < warmupLatents.Count; i++)
+				warmup.Add(warmupLatents[i]);
+			var warmInput = DenormalizeLatents(warmup);
+			ct.ThrowIfCancellationRequested();
+			Mimi.Decode(warmInput, warmup.Count, state);
+			first = false;
+		}
 		var batch = new List<float[]>();
 		while (await latents.WaitToReadAsync(ct).ConfigureAwait(false))
 		{

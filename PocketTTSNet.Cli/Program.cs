@@ -76,10 +76,21 @@ static class Program
 		DefaultValueFactory = _ => 1,
 	};
 
-	static readonly Option<int> MaxTokensOption = new("--max-tokens")
+	static readonly Option<int?> MaxTokensOption = new("--max-tokens")
 	{
-		Description = "Maximum number of tokens per chunk.",
-		DefaultValueFactory = _ => 50,
+		Description =
+			"Maximum number of tokens per chunk. Defaults to 50, or 25 with --teacher-force-previous-chunk.",
+	};
+
+	static readonly Option<bool> TeacherForceOption = new("--teacher-force-previous-chunk")
+	{
+		Description =
+			"Generate each chunk of long text as the continuation of the previous chunk instead of starting fresh from the voice prompt",
+	};
+
+	static readonly Option<bool> TruncateOption = new("--truncate")
+	{
+		Description = "Cut voice audio prompts to the first 30 seconds before encoding",
 	};
 
 	static readonly Option<float?> NoiseClampOption = new("--noise-clamp")
@@ -115,10 +126,12 @@ static class Program
 			FramesAfterEosOption,
 			DecodeStepsOption,
 			MaxTokensOption,
+			TeacherForceOption,
 			NoiseClampOption,
 			SeedOption,
 			ThreadsOption,
 			QuantizeOption,
+			TruncateOption,
 			QuietOption,
 		};
 		generate.SetAction((parse, ct) => RunAsync(parse, ct, GenerateAsync));
@@ -207,7 +220,12 @@ static class Program
 		var text = parse.GetValue(TextOption) ?? Voices.DefaultTextFor(language);
 		var output = parse.GetValue(OutputOption)!;
 
-		var voice = await model.LoadVoiceAsync(voiceName, LoadAudio, ct: ct);
+		var voice = await model.LoadVoiceAsync(
+			voiceName,
+			LoadAudio,
+			truncate: parse.GetValue(TruncateOption),
+			ct: ct
+		);
 		var options = new GenerationOptions
 		{
 			Temperature = parse.GetValue(TemperatureOption),
@@ -215,6 +233,7 @@ static class Program
 			FramesAfterEos = parse.GetValue(FramesAfterEosOption),
 			DecodeSteps = parse.GetValue(DecodeStepsOption),
 			MaxTokensPerChunk = parse.GetValue(MaxTokensOption),
+			TeacherForcePreviousChunk = parse.GetValue(TeacherForceOption),
 			NoiseClamp = parse.GetValue(NoiseClampOption),
 			Seed = parse.GetValue(SeedOption),
 		};
@@ -250,7 +269,7 @@ static class Program
 		var model = await LoadModelAsync(parse, logger, ct, quantize: false);
 		var audio = parse.GetValue(AudioArgument)!;
 		var output = parse.GetValue(VoiceOutputArgument)!;
-		var voice = await model.LoadVoiceAsync(audio, LoadAudio, ct: ct);
+		var voice = await model.LoadVoiceAsync(audio, LoadAudio, truncate: true, ct: ct);
 		voice.Save(output);
 		logger.LogInformation(
 			"Voice state ({Length} positions) saved to {Output}",

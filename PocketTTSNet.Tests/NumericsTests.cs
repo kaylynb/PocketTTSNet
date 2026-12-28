@@ -77,6 +77,16 @@ public class NumericsTests
 		Assert.Equal(0f, result[999]);
 	}
 
+	[Fact]
+	public void TruncateKeepsOnlyTheFirstThirtySeconds()
+	{
+		var wav = Enumerable.Repeat(1f, 1000).ToArray();
+		var truncated = AudioPrompt.Truncate(wav, sampleRate: 10, maxSeconds: 30).ToArray();
+		Assert.Equal(300, truncated.Length);
+		var shortWav = new float[100];
+		Assert.Equal(100, AudioPrompt.Truncate(shortWav, sampleRate: 10, maxSeconds: 30).Length);
+	}
+
 	[Theory]
 	[InlineData(1, 1024, 64, true)]
 	[InlineData(3, 37, 9, true)]

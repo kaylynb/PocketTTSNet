@@ -54,7 +54,11 @@ string? ResolveVoiceSource(string voice)
 Task<VoiceState> GetVoiceAsync(string voice, string source) =>
 	voiceCache
 		.GetOrAdd(voice, _ => new Lazy<Task<VoiceState>>(() =>
-			model.LoadVoiceAsync(source, path => AudioIo.LoadAndResample(path, model.SampleRate))
+			model.LoadVoiceAsync(
+				source,
+				path => AudioIo.LoadAndResample(path, model.SampleRate),
+				truncate: settings.TruncateVoicePrompt
+			)
 		))
 		.Value;
 
@@ -129,6 +133,8 @@ async Task<IResult> HandleSpeechGeneration(
 		{
 			Temperature = settings.Temperature,
 			EosThreshold = settings.EosThreshold,
+			TeacherForcePreviousChunk = req.TeacherForcePreviousChunk
+				?? settings.TeacherForcePreviousChunk,
 		};
 		await encoder.EncodeAsync(
 			model.GenerateAsync(req.Input, voice, options, ct),
@@ -165,6 +171,9 @@ public sealed record SpeechRequest
 
 	[JsonPropertyName("speed")]
 	public float Speed { get; init; } = 1.0f;
+
+	[JsonPropertyName("teacher_force_previous_chunk")]
+	public bool? TeacherForcePreviousChunk { get; init; }
 }
 
 public sealed class TtsSettings
@@ -188,6 +197,15 @@ public sealed class TtsSettings
 
 	/// <summary>int8 quantization of the flow LM (upstream's --quantize).</summary>
 	public bool Quantize { get; set; }
+
+	/// <summary>
+	/// Generate each chunk of long text as the continuation of the previous chunk
+	/// (upstream's --teacher-force-previous-chunk). Requests may override this.
+	/// </summary>
+	public bool TeacherForcePreviousChunk { get; set; }
+
+	/// <summary>Cut audio-file voice prompts to their first 30 seconds.</summary>
+	public bool TruncateVoicePrompt { get; set; }
 
 	public float? Temperature { get; set; }
 	public float? EosThreshold { get; set; }

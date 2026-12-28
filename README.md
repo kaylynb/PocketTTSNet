@@ -12,6 +12,7 @@ Use [Mise](https://mise.jdx.dev/) if .NET is not installed.
 dotnet run --project PocketTTSNet.Cli -c Release -- generate --text "Hello world." --voice alba
 dotnet run --project PocketTTSNet.Cli -c Release -- generate --language french_24l
 dotnet run --project PocketTTSNet.Cli -c Release -- generate --quantize --text "Hello world." --voice alba
+dotnet run --project PocketTTSNet.Cli -c Release -- generate --teacher-force-previous-chunk --text "..." --voice alba
 dotnet run --project PocketTTSNet.Cli -c Release -- export-voice my_voice.wav my_voice.safetensors
 dotnet run --project PocketTTSNet.Cli -c Release -- list-voices
 ```
@@ -26,11 +27,13 @@ Models are selected with `--language` and use the same configs as upstream (embe
 
 Voice cloning needs the weights in the gated [kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts) repository: accept its terms and set `HF_TOKEN` (or run `hf auth login`). Without access, the public weights are used and only predefined voices and exported voice states work, as with upstream.
 
+Long text is split into chunks of up to `--max-tokens` tokens (50 by default). `--teacher-force-previous-chunk` makes each chunk continue the previous one instead of starting fresh from the voice prompt, and defaults the chunk limit to 25 tokens. Audio voice prompts longer than 30 seconds can be cut to their first 30 seconds with `--truncate` on `generate` or `TtsSettings:TruncateVoicePrompt` in the API; `export-voice` always does this, as upstream does. Voice-state `.safetensors` inputs are already encoded and ignore the option.
+
 ## Performance
 
 Generation (flow LM) and decoding (Mimi) run on separate threads, and the matrix kernels use all cores by default (`--threads`, `TtsSettings:Threads`, or `TtsModel.MaxThreads`). The flow LM weights stay in bfloat16, their format in the checkpoints, which halves the memory traffic of each step without changing the results (`LoadOptions.Bf16Weights`, on by default; weights that are not exactly bfloat16, or CPUs without the AVX2/FMA kernel, use float32). On a Ryzen 9 7950X the default English model runs at about 5x real time on one thread and 8-12x with all threads; upstream PyTorch runs at about 4x on the same machine.
 
-`--quantize` (CLI), `TtsSettings:Quantize` (API), or `new LoadOptions { Quantize = true }` applies upstream's int8 dynamic quantization to the flow LM transformer's attention and feed-forward layers: int8 weights with one scale per output channel, and activations quantized per row on each call. On the same machine the flow LM step drops from about 11 ms to 4.6 ms on one thread (3.7 ms to 2.4 ms on all cores), and the quantized layers take a quarter of their float32 memory (half of bfloat16). Once the flow LM is this fast, Mimi decoding (about 10 ms per frame on one thread) is usually the bottleneck, so end-to-end gains are smaller. The output is slightly different from the unquantized model, as with upstream, and `export-voice` stays unquantized so exported voices are valid for any load.
+`--quantize` (CLI), `TtsSettings:Quantize` (API), or `new LoadOptions { Quantize = true }` applies upstream's int8 dynamic quantization to the flow LM transformer's attention and feed-forward layers: int8 weights with one scale per output channel, and activations quantized per row on each call. On the same machine the flow LM step drops from about 11 ms to 4.6 ms on one thread (3.7 ms to 2.4 ms on all cores), and the quantized layers take a quarter of their float32 memory (half of bfloat16). Once the flow LM is this fast, Mimi decoding (about 10 ms per frame on one thread) is usually the bottleneck, so end-to-end gains are smaller. The output is slightly different from the unquantized model, and `export-voice` stays unquantized, matching upstream.
 
 ## Projects
 
@@ -43,7 +46,7 @@ Generation (flow LM) and decoding (Mimi) run on separate threads, and the matrix
 
 ## Parity with upstream
 
-The parity tests compare the port with tensors dumped from upstream PyTorch: tokenization, chunking, the flow LM step by step, generation with upstream's noise replayed, Mimi decoding and voice encoding. To regenerate the reference data (`artifacts/reference`), run [tools/reference/dump_reference.py](tools/reference/dump_reference.py) with the Python of an upstream checkout:
+The parity tests compare the port with tensors dumped from upstream PyTorch: tokenization, chunking, the flow LM step by step, generation with upstream's noise replayed, teacher-forced multi-chunk generation, Mimi decoding and voice encoding. To regenerate the reference data (`artifacts/reference`), run [tools/reference/dump_reference.py](tools/reference/dump_reference.py) with the Python of an upstream checkout:
 
 ```sh
 cd <pocket-tts>; uv sync --extra audio
