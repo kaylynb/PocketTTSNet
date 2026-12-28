@@ -8,6 +8,24 @@ using PocketTTSNet.Text;
 
 namespace PocketTTSNet;
 
+/// <summary>How a model is loaded.</summary>
+public sealed record LoadOptions
+{
+	/// <summary>
+	/// Dynamic int8 quantization of the flow LM transformer (attention and feed-forward layers),
+	/// as upstream's <c>--quantize</c>: int8 weights with per-channel scales, activations quantized
+	/// per row on each step. A quarter of the float32 memory for those layers and faster steps;
+	/// output differs slightly from the unquantized model.
+	/// </summary>
+	public bool Quantize { get; init; }
+
+	/// <summary>
+	/// Keep flow LM weights that are bfloat16 in the checkpoints in that format instead of
+	/// float32: identical results, half the memory and memory traffic (CPUs with AVX2 and FMA).
+	/// </summary>
+	public bool Bf16Weights { get; init; } = true;
+}
+
 /// <summary>Sampling options of one generation. Unset values come from the model config.</summary>
 public sealed record GenerationOptions
 {
@@ -60,12 +78,8 @@ public sealed class TtsModel
 	/// <summary>False when only the weights without voice cloning could be loaded.</summary>
 	public bool HasVoiceCloning { get; }
 
-	/// <summary>
-	/// Keep the flow LM weights in bfloat16, their format in the released checkpoints, instead of
-	/// float32: identical results, half the memory and memory traffic. Applies to models loaded
-	/// afterwards, on CPUs with AVX2 and FMA.
-	/// </summary>
-	public static bool UseBf16Weights { get; set; } = true;
+	/// <summary>The options the model was loaded with.</summary>
+	public LoadOptions Options { get; }
 
 	/// <summary>Threads used by the matrix kernels, process-wide; 0 means all cores.</summary>
 	public static int MaxThreads
@@ -79,11 +93,13 @@ public sealed class TtsModel
 		SafeTensors weights,
 		ITextTokenizer tokenizer,
 		bool hasVoiceCloning,
+		LoadOptions options,
 		ILogger? logger
 	)
 	{
 		_logger = logger ?? NullLogger.Instance;
 		Config = config;
+		Options = options;
 		Tokenizer = tokenizer;
 		TextOptions = TextOptions.FromConfig(config);
 		HasVoiceCloning = hasVoiceCloning;
@@ -95,10 +111,13 @@ public sealed class TtsModel
 		Mimi = new MimiModel(store.Sub("mimi"), config.Mimi);
 		var speakerDim = config.Mimi.InnerDim ?? config.Mimi.Seanet.Dimension;
 		FlowLm = new FlowLmModel(
-			store.Sub("flow_lm").WithBf16(UseBf16Weights),
+			store
+				.Sub("flow_lm")
+				.WithFormat(options.Bf16Weights ? WeightFormat.Bf16 : WeightFormat.Float32),
 			config.FlowLm,
 			config.Mimi.Quantizer.Dimension,
-			speakerDim
+			speakerDim,
+			options.Quantize
 		);
 		store.AssertAllUsed();
 		var probe = FlowLm.CreateState();
@@ -112,14 +131,26 @@ public sealed class TtsModel
 		string weightsPath,
 		string tokenizerPath,
 		bool hasVoiceCloning = true,
-		ILogger? logger = null
+		ILogger? logger = null,
+		LoadOptions? options = null
 	)
 	{
 		var sw = Stopwatch.StartNew();
 		using var weights = SafeTensors.Load(weightsPath);
 		var tokenizer = TextTokenizers.Load(tokenizerPath, config.FlowLm.LookupTable.Tokenizer);
-		var model = new TtsModel(config, weights, tokenizer, hasVoiceCloning, logger);
-		model._logger.LogInformation("Loaded model in {Ms} ms", sw.ElapsedMilliseconds);
+		var model = new TtsModel(
+			config,
+			weights,
+			tokenizer,
+			hasVoiceCloning,
+			options ?? new LoadOptions(),
+			logger
+		);
+		model._logger.LogInformation(
+			"Loaded model in {Ms} ms{Quantized}",
+			sw.ElapsedMilliseconds,
+			model.Options.Quantize ? " (int8 quantized)" : ""
+		);
 		return model;
 	}
 
@@ -130,13 +161,15 @@ public sealed class TtsModel
 	/// </summary>
 	public static Task<TtsModel> LoadAsync(
 		string language = "english",
+		LoadOptions? options = null,
 		ModelStore? store = null,
 		ILogger? logger = null,
 		CancellationToken ct = default
-	) => LoadAsync(ModelConfig.FromLanguage(language), store, logger, ct);
+	) => LoadAsync(ModelConfig.FromLanguage(language), options, store, logger, ct);
 
 	public static async Task<TtsModel> LoadAsync(
 		ModelConfig config,
+		LoadOptions? options = null,
 		ModelStore? store = null,
 		ILogger? logger = null,
 		CancellationToken ct = default
@@ -167,7 +200,10 @@ public sealed class TtsModel
 		var tokenizer = await store
 			.ResolveAsync(config.FlowLm.LookupTable.TokenizerPath, ct)
 			.ConfigureAwait(false);
-		return await Task.Run(() => Load(config, weights, tokenizer, hasVoiceCloning, logger), ct)
+		return await Task.Run(
+				() => Load(config, weights, tokenizer, hasVoiceCloning, logger, options),
+				ct
+			)
 			.ConfigureAwait(false);
 	}
 

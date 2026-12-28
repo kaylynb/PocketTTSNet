@@ -214,15 +214,25 @@ internal sealed class FlowLmModel
 	public string FlowType => _config.Flow.Type;
 	public int NumTokens { get; }
 
-	public FlowLmModel(WeightStore w, FlowLmConfig config, int latentDim, int speakerDim)
+	public FlowLmModel(
+		WeightStore w,
+		FlowLmConfig config,
+		int latentDim,
+		int speakerDim,
+		bool quantize = false
+	)
 	{
 		_config = config;
 		var t = config.Transformer;
 		Dim = t.DModel;
 		LatentDim = latentDim;
 		var ff = t.DimFeedforward ?? t.DModel * t.HiddenScale;
+		// Upstream's --quantize covers the attention and feed-forward layers of the backbone only.
+		var transformerWeights = w.Sub("transformer");
+		if (quantize)
+			transformerWeights = transformerWeights.WithFormat(WeightFormat.Int8);
 		_transformer = new StreamingTransformer(
-			w.Sub("transformer"),
+			transformerWeights,
 			_layout,
 			t.DModel,
 			t.NumHeads,

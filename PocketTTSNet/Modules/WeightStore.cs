@@ -11,11 +11,8 @@ internal sealed class WeightStore
 	private readonly string _prefix;
 	private readonly WeightStore? _root;
 
-	/// <summary>
-	/// Linear layers under this store keep weights that are exactly bfloat16 in that format when
-	/// the CPU supports the bf16 kernel (see <see cref="Numerics.GemmBf16"/>).
-	/// </summary>
-	public bool PreferBf16 { get; private init; }
+	/// <summary>How linear layers under this store keep their weights.</summary>
+	public WeightFormat Format { get; private init; }
 
 	public WeightStore(SafeTensors file)
 		: this(file, "", null) { }
@@ -30,10 +27,10 @@ internal sealed class WeightStore
 	private HashSet<string> Used => _root?._used ?? _used;
 
 	public WeightStore Sub(string name) =>
-		new(_file, _prefix + name + ".", _root ?? this) { PreferBf16 = PreferBf16 };
+		new(_file, _prefix + name + ".", _root ?? this) { Format = Format };
 
-	public WeightStore WithBf16(bool enabled = true) =>
-		new(_file, _prefix, _root ?? this) { PreferBf16 = enabled };
+	public WeightStore WithFormat(WeightFormat format) =>
+		new(_file, _prefix, _root ?? this) { Format = format };
 
 	public bool Has(string name) => _file.Contains(_prefix + name);
 
@@ -70,4 +67,17 @@ internal sealed class WeightStore
 					+ "The config probably does not match the weights."
 			);
 	}
+}
+
+/// <summary>Storage of linear layer weights.</summary>
+internal enum WeightFormat
+{
+	/// <summary>float32.</summary>
+	Float32,
+
+	/// <summary>bfloat16 when the weights are exactly bfloat16 and the CPU has the kernel, else float32.</summary>
+	Bf16,
+
+	/// <summary>int8 with per-channel scales and dynamically quantized activations.</summary>
+	Int8,
 }

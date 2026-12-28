@@ -208,4 +208,48 @@ public class ModelParityTests
 			File.Delete(path);
 		}
 	}
+
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+		string,
+		Lazy<Task<TtsModel>>
+	> Quantized = new();
+
+	[Theory]
+	[MemberData(nameof(Reference.LanguageData), MemberType = typeof(Reference))]
+	public async Task QuantizedFlowLmStaysCloseToReference(string language)
+	{
+		Reference.RequireFile(language, "generate.safetensors");
+		var model = await Quantized
+			.GetOrAdd(language, l => new Lazy<Task<TtsModel>>(() =>
+				TtsModel.LoadAsync(l, new LoadOptions { Quantize = true })
+			))
+			.Value;
+		using var reference = Reference.Open(language, "generate.safetensors");
+		var tokens = reference.ReadInt64("tokens").Select(t => (int)t).ToList();
+		var inputs = reference.ReadAsFloat32("inputs");
+		var eos = reference.ReadAsFloat32("eos_logits");
+		var backbone = reference.ReadAsFloat32("backbone");
+		var ldim = model.FlowLm.LatentDim;
+		var outDim = model.FlowLm.OutDim;
+		var steps = inputs.Length / ldim;
+
+		var state = ReferenceVoice(model, reference).CloneState();
+		using (var cond = model.FlowLm.EmbedTokens(tokens))
+			model.FlowLm.Prompt(cond, state);
+		double worst = 0,
+			worstEos = 0;
+		for (var s = 0; s < steps; s++)
+		{
+			var b = model.FlowLm.Step(Reference.Row(inputs, s, ldim), state, out var eosLogit);
+			worst = Math.Max(worst, Reference.RelativeError(Reference.Row(backbone, s, outDim), b));
+			worstEos = Math.Max(worstEos, Math.Abs(eos[s] - eosLogit));
+		}
+		TestContext.Current.SendDiagnosticMessage(
+			$"{language}: worst backbone error {worst:E2}, worst EOS logit error {worstEos:F3}"
+		);
+		// Int8 rounding compounds across layers and steps; upstream sees a similar drift from its
+		// float32 model. A real regression shows up well above this (the EOS logits are sensitive).
+		Assert.True(worst < 0.1, $"backbone relative error {worst:E2}");
+		Assert.True(worstEos < 1.0, $"EOS logit error {worstEos:F3}");
+	}
 }

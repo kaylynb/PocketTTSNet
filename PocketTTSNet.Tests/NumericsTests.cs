@@ -76,4 +76,95 @@ public class NumericsTests
 		Assert.Equal(0f, result[^1]);
 		Assert.Equal(0f, result[999]);
 	}
+
+	[Theory]
+	[InlineData(1, 1024, 64, true)]
+	[InlineData(3, 37, 9, true)]
+	[InlineData(130, 224, 67, true)]
+	[InlineData(1, 1024, 64, false)]
+	[InlineData(3, 37, 9, false)]
+	public void Int8MatMulIsCloseToFloat(int m, int k, int n, bool avx2)
+	{
+		var previous = GemmInt8.UseAvx2;
+		GemmInt8.UseAvx2 = avx2 && previous;
+		try
+		{
+			var rnd = new Random(m * 7 + k + n);
+			var a = Enumerable
+				.Range(0, m * k)
+				.Select(_ => (float)(rnd.NextDouble() * 2 - 1))
+				.ToArray();
+			var b = Enumerable
+				.Range(0, n * k)
+				.Select(_ => (float)(rnd.NextDouble() * 2 - 1) * 0.05f)
+				.ToArray();
+			var bias = Enumerable.Range(0, n).Select(_ => (float)rnd.NextDouble()).ToArray();
+			var expected = new float[m * n];
+			Gemm.MatMulTransB(a, m, k, b, n, expected, bias);
+			var (q, scales) = GemmInt8.QuantizeRows(b, n, k);
+			var actual = new float[m * n];
+			GemmInt8.MatMulTransB(a, m, k, q, scales, n, actual, bias);
+			// Error of int8 rounding on both operands: a few percent of the output's spread.
+			var spread = expected.Select(v => Math.Abs(v)).Max();
+			for (var i = 0; i < expected.Length; i++)
+				Assert.True(
+					Math.Abs(expected[i] - actual[i]) < 0.03 * spread + 1e-4,
+					$"[{i}] {actual[i]} vs {expected[i]}"
+				);
+		}
+		finally
+		{
+			GemmInt8.UseAvx2 = previous;
+		}
+	}
+
+	[Fact]
+	public void Int8QuantizationRoundTrips()
+	{
+		float[] w = [0.5f, -1f, 0.25f, 0f, 0f, 0f];
+		var (q, scales) = GemmInt8.QuantizeRows(w, 2, 3);
+		Assert.Equal([64, -127, 32, 0, 0, 0], q.Select(v => (int)v));
+		Assert.Equal(1f / 127.5f, scales[0], 6);
+		Assert.Equal(0f, scales[1]);
+	}
+
+	[Theory]
+	[InlineData(18, 1024, 1024, true)]
+	[InlineData(18, 224, 672, false)]
+	[InlineData(3, 37, 9, true)]
+	public void Int8MatMulMatchesIntegerAccumulation(int m, int k, int n, bool avx2)
+	{
+		var previous = GemmInt8.UseAvx2;
+		GemmInt8.UseAvx2 = avx2 && previous;
+		try
+		{
+			var rnd = new Random(m * 10000 + k * 10 + n);
+			var a = Enumerable
+				.Range(0, m * k)
+				.Select(_ => (float)(rnd.NextDouble() * 2 - 1))
+				.ToArray();
+			var b = Enumerable
+				.Range(0, n * k)
+				.Select(_ => (float)(rnd.NextDouble() * 2 - 1))
+				.ToArray();
+			var bias = Enumerable.Range(0, n).Select(_ => (float)rnd.NextDouble()).ToArray();
+			var (qb, sb) = GemmInt8.QuantizeRows(b, n, k);
+			var (qa, sa) = GemmInt8.QuantizeRows(a, m, k);
+			var actual = new float[m * n];
+			GemmInt8.MatMulTransB(a, m, k, qb, sb, n, actual, bias);
+			for (var i = 0; i < m; i++)
+			for (var j = 0; j < n; j++)
+			{
+				var dot = 0;
+				for (var p = 0; p < k; p++)
+					dot += qa[i * k + p] * qb[j * k + p];
+				var expected = dot * sa[i] * sb[j] + bias[j];
+				Assert.Equal(expected, actual[i * n + j]);
+			}
+		}
+		finally
+		{
+			GemmInt8.UseAvx2 = previous;
+		}
+	}
 }

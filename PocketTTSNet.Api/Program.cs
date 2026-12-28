@@ -21,7 +21,11 @@ TtsModel.MaxThreads = settings.Threads;
 var modelConfig = settings.Config is { Length: > 0 } configPath
 	? ModelConfig.FromFile(configPath)
 	: ModelConfig.FromLanguage(settings.Language);
-var model = await TtsModel.LoadAsync(modelConfig, logger: logger);
+var model = await TtsModel.LoadAsync(
+	modelConfig,
+	new LoadOptions { Quantize = settings.Quantize },
+	logger: logger
+);
 var voicesDirectory = Path.GetFullPath(settings.VoicesDirectory);
 var defaultVoice = settings.DefaultVoice ?? Voices.DefaultVoiceFor(modelConfig.Language);
 var voiceCache = app.Services.GetRequiredService<
@@ -181,6 +185,9 @@ public sealed class TtsSettings
 
 	/// <summary>Threads for the tensor kernels; 0 = all cores.</summary>
 	public int Threads { get; set; }
+
+	/// <summary>int8 quantization of the flow LM (upstream's --quantize).</summary>
+	public bool Quantize { get; set; }
 
 	public float? Temperature { get; set; }
 	public float? EosThreshold { get; set; }

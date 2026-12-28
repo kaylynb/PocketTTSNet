@@ -9,6 +9,8 @@ internal sealed class Linear
 	public int Out { get; }
 	private readonly float[]? _weight;
 	private readonly ushort[]? _weightBf16;
+	private readonly sbyte[]? _weightInt8;
+	private readonly float[]? _int8Scales;
 	private readonly float[]? _bias;
 
 	public Linear(WeightStore w, int inFeatures, int outFeatures, bool bias)
@@ -16,9 +18,16 @@ internal sealed class Linear
 		In = inFeatures;
 		Out = outFeatures;
 		var weight = w.Get("weight", outFeatures, inFeatures);
-		if (w.PreferBf16 && GemmBf16.IsSupported)
-			_weightBf16 = GemmBf16.TryFromFloat32(weight);
-		if (_weightBf16 == null)
+		switch (w.Format)
+		{
+			case WeightFormat.Int8:
+				(_weightInt8, _int8Scales) = GemmInt8.QuantizeRows(weight, outFeatures, inFeatures);
+				break;
+			case WeightFormat.Bf16 when GemmBf16.IsSupported:
+				_weightBf16 = GemmBf16.TryFromFloat32(weight);
+				break;
+		}
+		if (_weightBf16 == null && _weightInt8 == null)
 			_weight = weight;
 		_bias = bias ? w.Get("bias", outFeatures) : null;
 	}
@@ -34,7 +43,9 @@ internal sealed class Linear
 
 	public void Forward(ReadOnlySpan<float> x, int rows, Span<float> y)
 	{
-		if (_weightBf16 != null)
+		if (_weightInt8 != null)
+			GemmInt8.MatMulTransB(x, rows, In, _weightInt8, _int8Scales, Out, y, _bias);
+		else if (_weightBf16 != null)
 			GemmBf16.MatMulTransB(x, rows, In, _weightBf16, Out, y, _bias);
 		else
 			Gemm.MatMulTransB(x, rows, In, _weight, Out, y, _bias);

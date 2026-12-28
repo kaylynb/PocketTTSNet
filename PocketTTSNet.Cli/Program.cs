@@ -20,6 +20,12 @@ static class Program
 		Description = "Path to a custom YAML model config instead of --language.",
 	};
 
+	static readonly Option<bool> QuantizeOption = new("--quantize")
+	{
+		Description =
+			"Apply int8 quantization to the flow LM (less memory, faster, slightly different output)",
+	};
+
 	static readonly Option<bool> QuietOption = new("--quiet", "-q")
 	{
 		Description = "Disable logging output",
@@ -112,6 +118,7 @@ static class Program
 			NoiseClampOption,
 			SeedOption,
 			ThreadsOption,
+			QuantizeOption,
 			QuietOption,
 		};
 		generate.SetAction((parse, ct) => RunAsync(parse, ct, GenerateAsync));
@@ -173,7 +180,8 @@ static class Program
 	static async Task<TtsModel> LoadModelAsync(
 		ParseResult parse,
 		ILogger logger,
-		CancellationToken ct
+		CancellationToken ct,
+		bool quantize
 	)
 	{
 		TtsModel.MaxThreads = parse.GetValue(ThreadsOption);
@@ -183,12 +191,17 @@ static class Program
 				? ModelConfig.FromFile(configPath)
 				: ModelConfig.FromLanguage(parse.GetValue(LanguageOption)!);
 		logger.LogInformation("Loading model {Model}...", configPath ?? config.Language);
-		return await TtsModel.LoadAsync(config, logger: logger, ct: ct);
+		return await TtsModel.LoadAsync(
+			config,
+			new LoadOptions { Quantize = quantize },
+			logger: logger,
+			ct: ct
+		);
 	}
 
 	static async Task GenerateAsync(ParseResult parse, ILogger logger, CancellationToken ct)
 	{
-		var model = await LoadModelAsync(parse, logger, ct);
+		var model = await LoadModelAsync(parse, logger, ct, parse.GetValue(QuantizeOption));
 		var language = model.Config.Language;
 		var voiceName = parse.GetValue(VoiceOption) ?? DefaultVoice(model);
 		var text = parse.GetValue(TextOption) ?? Voices.DefaultTextFor(language);
@@ -233,7 +246,8 @@ static class Program
 
 	static async Task ExportVoiceAsync(ParseResult parse, ILogger logger, CancellationToken ct)
 	{
-		var model = await LoadModelAsync(parse, logger, ct);
+		// Like upstream, export with full-precision weights so the state is valid for any load.
+		var model = await LoadModelAsync(parse, logger, ct, quantize: false);
 		var audio = parse.GetValue(AudioArgument)!;
 		var output = parse.GetValue(VoiceOutputArgument)!;
 		var voice = await model.LoadVoiceAsync(audio, LoadAudio, ct: ct);
