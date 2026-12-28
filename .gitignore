@@ -58,7 +58,8 @@ nunit-*.xml
 
 .idea
 BenchmarkDotNet.Artifacts
-output.wav
+tts_output.wav
 /output
 .vs
 *.csproj.user
+*.local.*
