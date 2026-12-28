@@ -1,86 +1,90 @@
 using BenchmarkDotNet.Attributes;
-using PocketTTSNet.Audio;
 
 namespace PocketTTSNet.Benchmarks;
 
 /// <summary>
-/// E2E performance benchmarks for TTS generation.
-/// Measures full pipeline performance for regression testing before/after refactors.
+/// End-to-end generation with the default English model and a predefined voice. Weights are
+/// downloaded on first use. Fixed seed, so every iteration generates the same frames.
 /// </summary>
 [MemoryDiagnoser]
 [SimpleJob(warmupCount: 1, iterationCount: 3)]
 public class TtsGenerationBenchmark
 {
-	private const int BenchmarkSeed = 42;
-
-	private TtsEngine _engine = null!;
-	private float[] _voiceEmbeddings = null!;
+	private TtsModel _model = null!;
+	private VoiceState _voice = null!;
 
 	[GlobalSetup]
 	public void Setup()
 	{
-		var modelRoot = Path.Combine(AppContext.BaseDirectory, "models");
-		var voicePath = Path.Combine(AppContext.BaseDirectory, "reference_sample.wav");
-
-		var config = new PocketTtsConfig { ModelRoot = modelRoot };
-		_engine = new TtsEngine(config);
-		_voiceEmbeddings = LoadVoiceEmbeddings(voicePath);
-	}
-
-	[GlobalCleanup]
-	public void Cleanup()
-	{
-		_engine.Dispose();
+		_model = TtsModel.LoadAsync("english").GetAwaiter().GetResult();
+		_voice = _model.LoadVoiceAsync("alba").GetAwaiter().GetResult();
 	}
 
 	[Benchmark]
-	public Task<int> ShortSentence()
-	{
-		return Generate("Hello, how are you today?");
-	}
+	public int ShortSentence() => Generate("Hello, how are you today?");
 
 	[Benchmark]
-	public Task<int> MediumSentence()
-	{
-		return Generate("The quick brown fox jumps over the lazy dog near the riverbank.");
-	}
+	public int MediumSentence() =>
+		Generate("The quick brown fox jumps over the lazy dog near the riverbank.");
 
 	[Benchmark]
-	public Task<int> LongSentence()
-	{
-		return Generate(
+	public int LongSentence() =>
+		Generate(
 			"Unfortunately, given the connection of the alloy with the Overlord's Edict of Storms, the blood will need to come from a ruler. Royal blood. Enough to fill a tub."
 		);
+
+	private int Generate(string text) =>
+		_model.Generate(text, _voice, new GenerationOptions { Seed = 42 }).Length;
+}
+
+/// <summary>The two halves of a generation step, on their own.</summary>
+[SimpleJob(warmupCount: 2, iterationCount: 5)]
+public class StepBenchmark
+{
+	private TtsModel _model = null!;
+	private VoiceState _voice = null!;
+	private float[] _latents = null!;
+
+	[GlobalSetup]
+	public void Setup()
+	{
+		_model = TtsModel.LoadAsync("english").GetAwaiter().GetResult();
+		_voice = _model.LoadVoiceAsync("alba").GetAwaiter().GetResult();
+		var noise = new GaussianNoise(1);
+		_latents = new float[25 * _model.FlowLm.LatentDim];
+		noise.Fill(_latents, 0.5f);
 	}
 
+	/// <summary>25 flow LM steps (2 s of audio) from the voice state.</summary>
 	[Benchmark]
-	public Task<int> VeryLongSentence()
+	public float FlowLm25Frames()
 	{
-		return Generate(
-			"Unfortunately, given the connection of the alloy with the Overlord's Edict of Storms, the blood will need to come from a ruler. Royal blood. Enough to fill a tub. The weight of the crown was nothing compared to the weight of the decision. He looked at the vial in his hand, the crimson liquid swirling within. It was the blood of his ancestors, the blood of kings, and it was the only thing that could save his kingdom. But could he bring himself to do it? Could he sacrifice his own blood for the sake of his people? He closed his eyes, took a deep breath, and made his choice."
-		);
-	}
-
-	private async Task<int> Generate(string text)
-	{
-		int totalSamples = 0;
-		await foreach (var chunk in _engine.Generate(text, _voiceEmbeddings, seed: BenchmarkSeed))
+		var state = _voice.CloneState();
+		var ldim = _model.FlowLm.LatentDim;
+		var latent = new float[ldim];
+		Array.Fill(latent, float.NaN);
+		var noise = new GaussianNoise(2);
+		float sum = 0;
+		for (var i = 0; i < 25; i++)
 		{
-			totalSamples += chunk.Length;
+			var backbone = _model.FlowLm.Step(latent, state, out var eos);
+			var z = new float[ldim];
+			noise.Fill(z, 0.5f);
+			latent = _model.FlowLm.Sample(backbone, z, 1);
+			sum += eos;
 		}
-		return totalSamples;
+		return sum;
 	}
 
+	/// <summary>Mimi decoding of 25 frames (2 s of audio), one frame per call.</summary>
 	[Benchmark]
-	public float[] LoadEmbeddings()
+	public int Mimi25Frames()
 	{
-		var voicePath = Path.Combine(AppContext.BaseDirectory, "reference_sample.wav");
-		return LoadVoiceEmbeddings(voicePath);
-	}
-
-	private float[] LoadVoiceEmbeddings(string path)
-	{
-		var audio = AudioIo.LoadAndResample(path);
-		return _engine.EncodeVoice(audio);
+		var state = _model.Mimi.CreateDecoderState();
+		var ldim = _model.FlowLm.LatentDim;
+		var total = 0;
+		for (var i = 0; i < 25; i++)
+			total += _model.Mimi.Decode(_latents.AsSpan(i * ldim, ldim), 1, state).Length;
+		return total;
 	}
 }

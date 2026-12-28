@@ -13,6 +13,10 @@ public sealed class SafeTensors : IDisposable
 	private readonly Dictionary<string, SafeTensorEntry> _entries = [];
 	private readonly byte[]? _ownedData;
 
+	/// <summary>The <c>__metadata__</c> string map of the header, empty when absent.</summary>
+	public IReadOnlyDictionary<string, string> Metadata { get; private init; } =
+		new Dictionary<string, string>();
+
 	public IReadOnlyDictionary<string, SafeTensorEntry> Entries => _entries;
 	public IEnumerable<string> Keys => _entries.Keys;
 
@@ -70,15 +74,23 @@ public sealed class SafeTensors : IDisposable
 			throw new InvalidDataException($"Safetensors header too large: {headerLen}");
 
 		var headerBytes = reader.ReadBytes((int)headerLen);
-		var schema = JsonSerializer.Deserialize<SafeTensorsSchema>(headerBytes)
-			?? throw new InvalidDataException("Empty safetensors header.");
+		using var header = JsonDocument.Parse(headerBytes);
 
 		var entries = new Dictionary<string, SafeTensorEntry>();
+		Dictionary<string, string>? metadata = null;
 		long dataStart = 8 + (long)headerLen;
 
-		foreach (var (name, metaEl) in schema.Tensors)
+		foreach (var property in header.RootElement.EnumerateObject())
 		{
-			var metaJson = metaEl;
+			var name = property.Name;
+			var metaJson = property.Value;
+			if (name == "__metadata__")
+			{
+				metadata = [];
+				foreach (var m in metaJson.EnumerateObject())
+					metadata[m.Name] = m.Value.GetString() ?? "";
+				continue;
+			}
 			var dtype = "";
 			int[] shape = [];
 			long[] dataOffsets = new long[2];
@@ -116,9 +128,65 @@ public sealed class SafeTensors : IDisposable
 			entries[name] = new SafeTensorEntry(name, dtype, shape, byteStart, (int)byteLen);
 		}
 
-		return ownedData != null
-			? new SafeTensors(ownedData, entries)
-			: new SafeTensors(stream, entries);
+		var result =
+			ownedData != null
+				? new SafeTensors(ownedData, entries)
+				: new SafeTensors(stream, entries);
+		return metadata != null ? new SafeTensors(result, metadata) : result;
+	}
+
+	private SafeTensors(SafeTensors other, Dictionary<string, string> metadata)
+	{
+		_stream = other._stream;
+		_ownedData = other._ownedData;
+		_entries = other._entries;
+		Metadata = metadata;
+	}
+
+	public bool Contains(string name) => _entries.ContainsKey(name);
+
+	/// <summary>Read a floating-point tensor (F32, F16, BF16 or F64) as float32.</summary>
+	public float[] ReadAsFloat32(string name)
+	{
+		var e = GetEntryOrThrow(name);
+		var bytes = ReadBytes(name);
+		switch (e.Dtype)
+		{
+			case "F32":
+			{
+				var floats = new float[bytes.Length / 4];
+				Buffer.BlockCopy(bytes, 0, floats, 0, bytes.Length);
+				return floats;
+			}
+			case "BF16":
+			{
+				var floats = new float[bytes.Length / 2];
+				for (var i = 0; i < floats.Length; i++)
+				{
+					var bits = (uint)(bytes[2 * i] | (bytes[2 * i + 1] << 8)) << 16;
+					floats[i] = BitConverter.UInt32BitsToSingle(bits);
+				}
+				return floats;
+			}
+			case "F16":
+			{
+				var floats = new float[bytes.Length / 2];
+				for (var i = 0; i < floats.Length; i++)
+					floats[i] = (float)BitConverter.ToHalf(bytes, 2 * i);
+				return floats;
+			}
+			case "F64":
+			{
+				var floats = new float[bytes.Length / 8];
+				for (var i = 0; i < floats.Length; i++)
+					floats[i] = (float)BitConverter.ToDouble(bytes, 8 * i);
+				return floats;
+			}
+			default:
+				throw new InvalidOperationException(
+					$"Tensor '{name}' has dtype {e.Dtype}, expected a floating-point type."
+				);
+		}
 	}
 
 	/// <summary>Read a tensor's raw bytes.</summary>
@@ -218,42 +286,51 @@ public sealed class SafeTensors : IDisposable
 		using var fs = File.Create(path);
 		using var writer = new BinaryWriter(fs, System.Text.Encoding.UTF8);
 
-		var tensorsJson = new Dictionary<string, SafeTensorsMetaOut>();
-		var dataList = new List<(byte[] bytes, long start, long end)>();
+		var header = new MemoryStream();
+		var dataList = new List<byte[]>();
 		long cursor = 0;
 
-		foreach (var (name, t) in tensors)
+		using (var json = new Utf8JsonWriter(header))
 		{
-			var elemSize = ElementSize(t.Dtype);
-			long count = 1;
-			foreach (var d in t.Shape)
-				count *= d;
-			if (t.Data.Length != count * elemSize)
-				throw new InvalidOperationException(
-					$"Tensor '{name}' data length {t.Data.Length} != shape {string.Join(',', t.Shape)} * elemSize {elemSize}."
-				);
-
-			long start = cursor;
-			long end = start + t.Data.Length;
-			cursor = end;
-
-			tensorsJson[name] = new SafeTensorsMetaOut
+			json.WriteStartObject();
+			foreach (var (name, t) in tensors)
 			{
-				Dtype = t.Dtype,
-				Shape = [.. t.Shape],
-				DataOffsets = [start, end],
-			};
-			dataList.Add((t.Data, start, end));
+				var elemSize = ElementSize(t.Dtype);
+				long count = 1;
+				foreach (var d in t.Shape)
+					count *= d;
+				if (t.Data.Length != count * elemSize)
+					throw new InvalidOperationException(
+						$"Tensor '{name}' data length {t.Data.Length} != shape {string.Join(',', t.Shape)} * elemSize {elemSize}."
+					);
+
+				long start = cursor;
+				long end = start + t.Data.Length;
+				cursor = end;
+
+				json.WriteStartObject(name);
+				json.WriteString("dtype", t.Dtype);
+				json.WriteStartArray("shape");
+				foreach (var d in t.Shape)
+					json.WriteNumberValue(d);
+				json.WriteEndArray();
+				json.WriteStartArray("data_offsets");
+				json.WriteNumberValue(start);
+				json.WriteNumberValue(end);
+				json.WriteEndArray();
+				json.WriteEndObject();
+				dataList.Add(t.Data);
+			}
+			json.WriteEndObject();
 		}
 
-		var headerOptions = new JsonSerializerOptions
-		{
-			DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-		};
-		var headerBytes = JsonSerializer.SerializeToUtf8Bytes(tensorsJson, headerOptions);
+		// The header is padded with spaces to a multiple of 8 bytes, as the reference writer does.
+		while (header.Length % 8 != 0)
+			header.WriteByte((byte)' ');
+		var headerBytes = header.ToArray();
 		writer.Write((ulong)headerBytes.Length);
 		writer.Write(headerBytes);
-		foreach (var (bytes, _, _) in dataList)
+		foreach (var bytes in dataList)
 			writer.Write(bytes);
 	}
 
@@ -273,24 +350,3 @@ public sealed record SafeTensorEntry(
 
 /// <summary>Raw tensor payload to write via <see cref="SafeTensors.Save"/>.</summary>
 public sealed record SafeTensorData(string Dtype, int[] Shape, byte[] Data);
-
-internal sealed class SafeTensorsSchema
-{
-	[JsonPropertyName("__metadata__")]
-	public Dictionary<string, string>? Metadata { get; set; }
-
-	[JsonExtensionData]
-	public Dictionary<string, JsonElement> Tensors { get; set; } = [];
-}
-
-internal sealed class SafeTensorsMetaOut
-{
-	[JsonPropertyName("dtype")]
-	public string Dtype { get; set; } = "";
-
-	[JsonPropertyName("shape")]
-	public int[] Shape { get; set; } = [];
-
-	[JsonPropertyName("data_offsets")]
-	public long[] DataOffsets { get; set; } = [];
-}

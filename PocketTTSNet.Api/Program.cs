@@ -4,82 +4,83 @@ using PocketTTSNet;
 using PocketTTSNet.Audio;
 
 var builder = WebApplication.CreateBuilder(args);
-
-// PocketTtsConfig: read TtsSettings section, then bundle-dir override either from the section
-// or from POCKETTTS_BUNDLE_DIR so containerized deployments can set one env var.
-var config = new PocketTtsConfig();
-builder.Configuration.GetSection("TtsSettings").Bind(config);
-var bundleDir = builder.Configuration["TtsSettings:BundleDir"]
-	?? Environment.GetEnvironmentVariable("POCKETTTS_BUNDLE_DIR");
-if (!string.IsNullOrEmpty(bundleDir))
-{
-	config.BundleRoot = Path.GetFullPath(bundleDir);
-	config.VoiceRoot = config.BundleRoot;
-}
-config.Validate();
-var maxFrames = builder.Configuration.GetValue("TtsSettings:MaxFrames", 0);
+var settings = builder.Configuration.GetSection("TtsSettings").Get<TtsSettings>()
+	?? new TtsSettings();
 
 builder.Services.AddOpenApi();
-
-builder.Services.AddSingleton(config);
-builder.Services.AddSingleton<TtsEngine>(sp =>
-{
-	var cfg = sp.GetRequiredService<PocketTtsConfig>();
-	var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
-	var engine = new TtsEngine(cfg, loggerFactory.CreateLogger<TtsEngine>());
-	engine.SetAudioLoader(path => AudioIo.LoadAndResample(path));
-	return engine;
-});
-
-// Add Concurrency Semaphore
-var maxConcurrentGenerations = builder.Configuration.GetValue(
-	"TtsSettings:MaxConcurrentGenerations",
-	2
+builder.Services.AddSingleton(settings);
+builder.Services.AddSingleton(new SemaphoreSlim(Math.Max(1, settings.MaxConcurrentGenerations)));
+builder.Services.AddSingleton(
+	new ConcurrentDictionary<string, Lazy<Task<VoiceState>>>(StringComparer.OrdinalIgnoreCase)
 );
-builder.Services.AddSingleton<SemaphoreSlim>(_ => new SemaphoreSlim(maxConcurrentGenerations));
-
-// Per-(language, voiceSpec) voice-state cache, populated on startup from .safetensors files
-// under the bundle Root's `languages/<language>/embeddings/` directory, plus on-demand for
-// unspecified specs (cloned per request then generated).
-var voiceCache = new ConcurrentDictionary<string, IoBindingState>(StringComparer.OrdinalIgnoreCase);
-builder.Services.AddSingleton(voiceCache);
 
 var app = builder.Build();
+var logger = app.Logger;
+
+TtsModel.MaxThreads = settings.Threads;
+var modelConfig = settings.Config is { Length: > 0 } configPath
+	? ModelConfig.FromFile(configPath)
+	: ModelConfig.FromLanguage(settings.Language);
+var model = await TtsModel.LoadAsync(modelConfig, logger: logger);
+var voicesDirectory = Path.GetFullPath(settings.VoicesDirectory);
+var defaultVoice = settings.DefaultVoice ?? Voices.DefaultVoiceFor(modelConfig.Language);
+var voiceCache = app.Services.GetRequiredService<
+	ConcurrentDictionary<string, Lazy<Task<VoiceState>>>
+>();
 
 app.MapOpenApi();
-app.UseSwaggerUI(options =>
-{
-	options.SwaggerEndpoint("/openapi/v1.json", "PocketTTSNet API");
-});
+app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "PocketTTSNet API"));
 
-// Preload predefined voices (alba, azelma, ...) when their .safetensors files are present
-// under the bundle's `languages/<language>/embeddings/` subtree. Missing files produce a
-// warning that the user needs to download them from HF kyutai/pocket-tts.
-var engineForPriming = app.Services.GetRequiredService<TtsEngine>();
-foreach (var voiceName in config.PredefinedVoices)
+// A request may only name a predefined voice or a file in the voices directory
+// (<name>.safetensors, or an audio file to clone), never an arbitrary path or URL.
+string? ResolveVoiceSource(string voice)
 {
-	try
-	{
-		var state = engineForPriming.VoiceLoader.Load(voiceName);
-		if (voiceCache.TryAdd(voiceName, state))
-			continue;
-		state.Dispose();
-	}
-	catch (FileNotFoundException ex)
-	{
-		Console.WriteLine(
-			$"[voice-cache] Could not preload '{voiceName}': {ex.Message.Split('\n')[0]}"
-		);
-	}
-	catch (Exception ex)
-	{
-		Console.WriteLine($"[voice-cache] Failed to preload '{voiceName}': {ex.Message}");
-	}
+	if (Voices.IsPredefined(voice) && modelConfig.Language != null)
+		return voice;
+	if (voice.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || voice.Contains(".."))
+		return null;
+	if (!Directory.Exists(voicesDirectory))
+		return null;
+	return Directory
+		.EnumerateFiles(voicesDirectory, voice + ".*")
+		.OrderBy(p => p.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+		.FirstOrDefault();
 }
 
-app.MapGet("/api/voices", (ConcurrentDictionary<string, IoBindingState> cache) =>
-	Results.Ok(new { Voices = cache.Keys.ToList() })
-);
+Task<VoiceState> GetVoiceAsync(string voice, string source) =>
+	voiceCache
+		.GetOrAdd(voice, _ => new Lazy<Task<VoiceState>>(() =>
+			model.LoadVoiceAsync(source, path => AudioIo.LoadAndResample(path, model.SampleRate))
+		))
+		.Value;
+
+// Warm the default voice so the first request does not pay for it.
+if (ResolveVoiceSource(defaultVoice) is { } defaultSource)
+	await GetVoiceAsync(defaultVoice, defaultSource);
+
+app.MapGet("/health", () => Results.Ok(new { Status = "healthy" }));
+
+app.MapGet("/api/voices", () =>
+{
+	var local = Directory.Exists(voicesDirectory)
+		? Directory
+			.EnumerateFiles(voicesDirectory)
+			.Select(Path.GetFileNameWithoutExtension)
+			.OfType<string>()
+		: [];
+	var predefined = modelConfig.Language != null ? Voices.PredefinedOrigins.Keys : [];
+	return Results.Ok(
+		new
+		{
+			Default = defaultVoice,
+			Voices = predefined
+				.Concat(local)
+				.Distinct(StringComparer.OrdinalIgnoreCase)
+				.Order()
+				.ToList(),
+		}
+	);
+});
 
 async Task<IResult> HandleSpeechGeneration(
 	SpeechRequest req,
@@ -87,75 +88,55 @@ async Task<IResult> HandleSpeechGeneration(
 	CancellationToken ct
 )
 {
-	if (string.IsNullOrWhiteSpace(req.Input) || string.IsNullOrWhiteSpace(req.Voice))
-		return Results.BadRequest(new { Error = "Input and voice parameters are required." });
-
+	if (string.IsNullOrWhiteSpace(req.Input))
+		return Results.BadRequest(new { Error = "Input is required." });
 	if (!Enum.TryParse<AudioFormat>(req.ResponseFormat, ignoreCase: true, out var format))
-	{
 		return Results.BadRequest(
 			new
 			{
 				Error = $"Unsupported response format '{req.ResponseFormat}'. Supported: wav, vorbis.",
 			}
 		);
-	}
-
 	if (req.Speed != 1.0f)
 		return Results.BadRequest(new { Error = "Only a speed of 1.0 is supported." });
 
-	var cache = context.RequestServices.GetRequiredService<
-		ConcurrentDictionary<string, IoBindingState>
-	>();
-	var engine = context.RequestServices.GetRequiredService<TtsEngine>();
-	var semaphore = context.RequestServices.GetRequiredService<SemaphoreSlim>();
-
-	// Resolve cache entry, populating it on first request (lazy live-encode / safetensors load).
-	IoBindingState baseState;
-	if (!cache.TryGetValue(req.Voice, out baseState!))
+	var voiceName = string.IsNullOrWhiteSpace(req.Voice) ? defaultVoice : req.Voice;
+	if (ResolveVoiceSource(voiceName) is not { } source)
+		return Results.NotFound(new { Error = $"Unknown voice '{voiceName}'." });
+	VoiceState voice;
+	try
 	{
-		try
-		{
-			baseState = engine.VoiceLoader.Load(req.Voice);
-		}
-		catch (Exception ex)
-		{
-			return Results.NotFound(new { Error = ex.Message });
-		}
-
-		// Race-to-add; dispose the loser (keeps the cache stable).
-		if (cache.TryAdd(req.Voice, baseState))
-		{
-			// Owned by cache now.
-		}
-		else
-		{
-			baseState.Dispose();
-			if (!cache.TryGetValue(req.Voice, out baseState!))
-				return Results.NotFound(new { Error = $"Voice '{req.Voice}' failed to load." });
-		}
+		voice = await GetVoiceAsync(voiceName, source);
+	}
+	catch (Exception ex)
+	{
+		voiceCache.TryRemove(voiceName, out _);
+		logger.LogWarning(ex, "Could not load voice {Voice}", voiceName);
+		return Results.UnprocessableEntity(new { Error = ex.Message });
 	}
 
+	var semaphore = context.RequestServices.GetRequiredService<SemaphoreSlim>();
 	var encoder = AudioIo.CreateEncoder(format);
 	context.Response.Headers.Append("Content-Type", encoder.ContentType);
-
 	await semaphore.WaitAsync(ct);
 	try
 	{
-		// Clone per request so parallel generations don't share mutable KV cache state.
-		using var chunkState = baseState.Clone();
-		var chunks = engine.Generate(req.Input, chunkState, maxFrames, null, ct);
-
-		try
+		var options = new GenerationOptions
 		{
-			await encoder.EncodeAsync(chunks, context.Response.Body, ct);
-		}
-		catch (OperationCanceledException) { }
+			Temperature = settings.Temperature,
+			EosThreshold = settings.EosThreshold,
+		};
+		await encoder.EncodeAsync(
+			model.GenerateAsync(req.Input, voice, options, ct),
+			context.Response.Body,
+			ct
+		);
 	}
+	catch (OperationCanceledException) { }
 	finally
 	{
 		semaphore.Release();
 	}
-
 	return Results.Empty;
 }
 
@@ -173,11 +154,34 @@ public sealed record SpeechRequest
 	public required string Input { get; init; }
 
 	[JsonPropertyName("voice")]
-	public required string Voice { get; init; }
+	public string? Voice { get; init; }
 
 	[JsonPropertyName("response_format")]
 	public string ResponseFormat { get; init; } = "wav";
 
 	[JsonPropertyName("speed")]
 	public float Speed { get; init; } = 1.0f;
+}
+
+public sealed class TtsSettings
+{
+	/// <summary>Released model to load (see <c>pocket-tts list-voices</c>).</summary>
+	public string Language { get; set; } = "english";
+
+	/// <summary>Custom YAML model config, instead of <see cref="Language"/>.</summary>
+	public string? Config { get; set; }
+
+	/// <summary>Voice used when a request names none. Defaults to the language's voice.</summary>
+	public string? DefaultVoice { get; set; }
+
+	/// <summary>Directory of extra voices: voice-state .safetensors or audio files to clone.</summary>
+	public string VoicesDirectory { get; set; } = "voices";
+
+	public int MaxConcurrentGenerations { get; set; } = 2;
+
+	/// <summary>Threads for the tensor kernels; 0 = all cores.</summary>
+	public int Threads { get; set; }
+
+	public float? Temperature { get; set; }
+	public float? EosThreshold { get; set; }
 }

@@ -1,203 +1,254 @@
 using System.CommandLine;
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
+using PocketTTSNet;
+using PocketTTSNet.Audio;
 
 namespace PocketTTSNet.Cli;
 
-class Program
+static class Program
 {
-	static readonly Option<string> TextOption = new("--text")
-	{
-		Description = "Text to synthesize",
-		Required = true,
-	};
-
-	static readonly Option<string> VoiceOption = new("--voice")
-	{
-		Description =
-			"Voice to use: a predefined name (e.g. 'alba'), a .safetensors path, "
-			+ "or a WAV/audio path to live-encode",
-		Required = true,
-	};
-
-	static readonly Option<string?> BundleDirOption = new("--bundle-dir")
-	{
-		Description =
-			"Directory containing per-language v2 ONNX bundles (with onnx/<language>/bundle.json). "
-			+ "Defaults to the kyutai layout under the bundled models, "
-			+ "or set POCKETTTS_BUNDLE_DIR.",
-	};
-
 	static readonly Option<string> LanguageOption = new("--language")
 	{
-		Description = "Bundle/language to load (default 'english' → 'english_2026-04')",
+		Description =
+			"Model to load, e.g. 'english' (same as 'english_2026-10'), 'french_24l', 'english_7m_2026-10'.",
 		DefaultValueFactory = _ => "english",
 	};
 
-	static readonly Option<string> PrecisionOption = new("--precision")
+	static readonly Option<string?> ConfigOption = new("--config")
 	{
-		Description = "Model precision to load when available ('int8' or 'fp32')",
-		DefaultValueFactory = _ => "int8",
+		Description = "Path to a custom YAML model config instead of --language.",
+	};
+
+	static readonly Option<bool> QuietOption = new("--quiet", "-q")
+	{
+		Description = "Disable logging output",
+	};
+
+	static readonly Option<int> ThreadsOption = new("--threads")
+	{
+		Description = "Threads for the tensor kernels (0 = all cores).",
+		DefaultValueFactory = _ => 0,
+	};
+
+	static readonly Option<string?> TextOption = new("--text")
+	{
+		Description = "Text to generate. Defaults to a sample text for the language.",
+	};
+
+	static readonly Option<string?> VoiceOption = new("--voice")
+	{
+		Description =
+			"A predefined voice name (e.g. 'alba'), a voice-state .safetensors, or an audio file to clone "
+			+ "(local, hf:// or URL). Defaults to the language's voice.",
+	};
+
+	static readonly Option<string> OutputOption = new("--output-path", "--output")
+	{
+		Description = "Output path for the generated audio (.wav or .ogg)",
+		DefaultValueFactory = _ => "tts_output.wav",
+	};
+
+	static readonly Option<float?> TemperatureOption = new("--temperature")
+	{
+		Description = "Sampling temperature. Defaults to the model's (0.3).",
+	};
+
+	static readonly Option<float?> EosThresholdOption = new("--eos-threshold")
+	{
+		Description = "EOS threshold. Defaults to the model's (-4.0).",
+	};
+
+	static readonly Option<int?> FramesAfterEosOption = new("--frames-after-eos")
+	{
+		Description = "Frames to generate after EOS. Defaults to a guess from the text length.",
+	};
+
+	static readonly Option<int> DecodeStepsOption = new("--sampler-decode-steps")
+	{
+		Description = "Steps of the sampler head.",
+		DefaultValueFactory = _ => 1,
+	};
+
+	static readonly Option<int> MaxTokensOption = new("--max-tokens")
+	{
+		Description = "Maximum number of tokens per chunk.",
+		DefaultValueFactory = _ => 50,
+	};
+
+	static readonly Option<float?> NoiseClampOption = new("--noise-clamp")
+	{
+		Description = "Noise clamp value",
 	};
 
 	static readonly Option<int?> SeedOption = new("--seed") { Description = "Random seed" };
 
-	static readonly Option<float> TemperatureOption = new("--temperature")
+	static readonly Argument<string> AudioArgument = new("audio")
 	{
-		Description = "Sampling temperature",
-		DefaultValueFactory = _ => 0.7f,
+		Description = "Audio file to clone (local, hf:// or URL).",
 	};
 
-	static readonly Option<int> LsdStepsOption = new("--lsd-steps")
+	static readonly Argument<string> VoiceOutputArgument = new("output")
 	{
-		Description = "Flow integration sub-steps",
-		DefaultValueFactory = _ => 1,
+		Description = "Path of the voice-state .safetensors to write.",
 	};
-
-	static readonly Option<string> OutputOption = new("--output")
-	{
-		Description = "Output WAV path",
-		DefaultValueFactory = _ => "output.wav",
-	};
-
-	static readonly Option<string> InputAudioOption = new("--input")
-	{
-		Description = "Path to input audio file (for export-voice)",
-		Required = true,
-	};
-
-	static readonly Option<string> OutputVoiceOption = new("--output")
-	{
-		Description = "Path to output .safetensors voice file (for export-voice)",
-		Required = true,
-	};
-
-	static PocketTtsConfig CreateConfig(
-		string? bundleDir,
-		string language,
-		string precision,
-		float temperature = 0.7f,
-		int lsdSteps = 1
-	)
-	{
-		bundleDir ??= Environment.GetEnvironmentVariable("POCKETTTS_BUNDLE_DIR");
-		var config = new PocketTtsConfig
-		{
-			Temperature = temperature,
-			LsdSteps = lsdSteps,
-			Precision = precision,
-			Language = language,
-		};
-		if (!string.IsNullOrEmpty(bundleDir))
-		{
-			config.BundleRoot = Path.GetFullPath(bundleDir);
-			// VoiceRoot defaults to BundleRoot; mirrors HF kyutai/pocket-tts layout when mirrored.
-			config.VoiceRoot = config.BundleRoot;
-		}
-		return config;
-	}
-
-	static ILoggerFactory CreateLoggerFactory() =>
-		LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Information).AddConsole());
-
-	static void RunWithErrorHandling(Action action)
-	{
-		try
-		{
-			action();
-		}
-		catch (Exception ex)
-		{
-			Console.Error.WriteLine($"[ERROR] {ex.Message}");
-			Environment.Exit(1);
-		}
-	}
-
-	static async Task RunWithErrorHandlingAsync(Func<Task> action)
-	{
-		try
-		{
-			await action();
-		}
-		catch (Exception ex)
-		{
-			Console.Error.WriteLine($"[ERROR] {ex.Message}");
-			Environment.Exit(1);
-		}
-	}
 
 	static async Task<int> Main(string[] args)
 	{
-		var rootCommand = new RootCommand("PocketTts v2 - ONNX CLI");
+		var root = new RootCommand("Kyutai Pocket TTS, pure C#");
 
-		// --- Generate Command ---
-		var generateCommand = new Command("generate", "Generate speech from text")
+		var generate = new Command("generate", "Generate speech from text")
 		{
 			TextOption,
 			VoiceOption,
 			OutputOption,
-			BundleDirOption,
 			LanguageOption,
-			PrecisionOption,
+			ConfigOption,
 			TemperatureOption,
-			LsdStepsOption,
+			EosThresholdOption,
+			FramesAfterEosOption,
+			DecodeStepsOption,
+			MaxTokensOption,
+			NoiseClampOption,
 			SeedOption,
+			ThreadsOption,
+			QuietOption,
 		};
+		generate.SetAction((parse, ct) => RunAsync(parse, ct, GenerateAsync));
 
-		generateCommand.SetAction(parseResult =>
-			RunWithErrorHandlingAsync(async () =>
-			{
-				var config = CreateConfig(
-					parseResult.GetValue(BundleDirOption),
-					parseResult.GetValue(LanguageOption)!,
-					parseResult.GetValue(PrecisionOption)!,
-					parseResult.GetValue(TemperatureOption),
-					parseResult.GetValue(LsdStepsOption)
-				);
-				using var loggerFactory = CreateLoggerFactory();
-				using var app = new PocketTtsApp(config, loggerFactory);
-				using var voiceState = app.LoadVoice(parseResult.GetValue(VoiceOption)!);
-				await app.GenerateToFile(
-					parseResult.GetValue(TextOption)!,
-					voiceState,
-					parseResult.GetValue(OutputOption)!,
-					parseResult.GetValue(SeedOption)
-				);
-			})
-		);
-
-		// --- Export-Voice Command ---
-		var exportCommand = new Command(
+		var exportVoice = new Command(
 			"export-voice",
-			"Live-encode an audio reference into a .safetensors voice file"
+			"Encode an audio prompt into a voice-state .safetensors"
 		)
 		{
-			InputAudioOption,
-			OutputVoiceOption,
-			BundleDirOption,
+			AudioArgument,
+			VoiceOutputArgument,
 			LanguageOption,
-			PrecisionOption,
+			ConfigOption,
+			ThreadsOption,
+			QuietOption,
+		};
+		exportVoice.SetAction((parse, ct) => RunAsync(parse, ct, ExportVoiceAsync));
+
+		var listVoices = new Command("list-voices", "List the predefined voices and models");
+		listVoices.SetAction(_ =>
+		{
+			Console.WriteLine("Voices: " + string.Join(", ", Voices.PredefinedOrigins.Keys));
+			Console.WriteLine("Models: " + string.Join(", ", ModelConfig.AvailableLanguages));
+		});
+
+		root.Add(generate);
+		root.Add(exportVoice);
+		root.Add(listVoices);
+		return await root.Parse(args).InvokeAsync();
+	}
+
+	static async Task<int> RunAsync(
+		ParseResult parse,
+		CancellationToken ct,
+		Func<ParseResult, ILogger, CancellationToken, Task> action
+	)
+	{
+		using var loggerFactory = LoggerFactory.Create(b =>
+			b.SetMinimumLevel(parse.GetValue(QuietOption) ? LogLevel.Warning : LogLevel.Information)
+				.AddSimpleConsole(o => o.SingleLine = true)
+		);
+		var logger = loggerFactory.CreateLogger("pocket-tts");
+		try
+		{
+			await action(parse, logger, ct);
+			return 0;
+		}
+		catch (OperationCanceledException)
+		{
+			return 130;
+		}
+		catch (Exception ex)
+		{
+			Console.Error.WriteLine($"[ERROR] {ex.Message}");
+			return 1;
+		}
+	}
+
+	static async Task<TtsModel> LoadModelAsync(
+		ParseResult parse,
+		ILogger logger,
+		CancellationToken ct
+	)
+	{
+		TtsModel.MaxThreads = parse.GetValue(ThreadsOption);
+		var configPath = parse.GetValue(ConfigOption);
+		var config =
+			configPath != null
+				? ModelConfig.FromFile(configPath)
+				: ModelConfig.FromLanguage(parse.GetValue(LanguageOption)!);
+		logger.LogInformation("Loading model {Model}...", configPath ?? config.Language);
+		return await TtsModel.LoadAsync(config, logger: logger, ct: ct);
+	}
+
+	static async Task GenerateAsync(ParseResult parse, ILogger logger, CancellationToken ct)
+	{
+		var model = await LoadModelAsync(parse, logger, ct);
+		var language = model.Config.Language;
+		var voiceName = parse.GetValue(VoiceOption) ?? DefaultVoice(model);
+		var text = parse.GetValue(TextOption) ?? Voices.DefaultTextFor(language);
+		var output = parse.GetValue(OutputOption)!;
+
+		var voice = await model.LoadVoiceAsync(voiceName, LoadAudio, ct: ct);
+		var options = new GenerationOptions
+		{
+			Temperature = parse.GetValue(TemperatureOption),
+			EosThreshold = parse.GetValue(EosThresholdOption),
+			FramesAfterEos = parse.GetValue(FramesAfterEosOption),
+			DecodeSteps = parse.GetValue(DecodeStepsOption),
+			MaxTokensPerChunk = parse.GetValue(MaxTokensOption),
+			NoiseClamp = parse.GetValue(NoiseClampOption),
+			Seed = parse.GetValue(SeedOption),
 		};
 
-		exportCommand.SetAction(parseResult =>
-			RunWithErrorHandling(() =>
+		logger.LogInformation("Generating with voice {Voice}: \"{Text}\"", voiceName, text);
+		var sw = Stopwatch.StartNew();
+		long samples = 0;
+		async IAsyncEnumerable<float[]> Counting()
+		{
+			await foreach (var chunk in model.GenerateAsync(text, voice, options, ct))
 			{
-				var config = CreateConfig(
-					parseResult.GetValue(BundleDirOption),
-					parseResult.GetValue(LanguageOption)!,
-					parseResult.GetValue(PrecisionOption)!
-				);
-				using var loggerFactory = CreateLoggerFactory();
-				using var app = new PocketTtsApp(config, loggerFactory);
-				app.ExportVoice(
-					parseResult.GetValue(InputAudioOption)!,
-					parseResult.GetValue(OutputVoiceOption)!
-				);
-			})
+				samples += chunk.Length;
+				yield return chunk;
+			}
+		}
+		var format = output.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
+			? AudioFormat.Vorbis
+			: AudioFormat.Wav;
+		await AudioIo.SaveAsync(output, Counting(), format, ct);
+		var seconds = (double)samples / model.SampleRate;
+		logger.LogInformation(
+			"Generated {Audio:F2} s of audio in {Elapsed:F2} s ({Rtf:F2}x real time), saved to {Output}",
+			seconds,
+			sw.Elapsed.TotalSeconds,
+			seconds / sw.Elapsed.TotalSeconds,
+			output
 		);
-
-		rootCommand.Add(generateCommand);
-		rootCommand.Add(exportCommand);
-
-		return await rootCommand.Parse(args).InvokeAsync();
 	}
+
+	static async Task ExportVoiceAsync(ParseResult parse, ILogger logger, CancellationToken ct)
+	{
+		var model = await LoadModelAsync(parse, logger, ct);
+		var audio = parse.GetValue(AudioArgument)!;
+		var output = parse.GetValue(VoiceOutputArgument)!;
+		var voice = await model.LoadVoiceAsync(audio, LoadAudio, ct: ct);
+		voice.Save(output);
+		logger.LogInformation(
+			"Voice state ({Length} positions) saved to {Output}",
+			voice.Length,
+			output
+		);
+	}
+
+	static string DefaultVoice(TtsModel model) =>
+		model.Config.Language != null
+			? Voices.DefaultVoiceFor(model.Config.Language)
+			: Voices.PredefinedOrigins[Voices.DefaultVoiceFallback];
+
+	static float[] LoadAudio(string path) => AudioIo.LoadAndResample(path);
 }

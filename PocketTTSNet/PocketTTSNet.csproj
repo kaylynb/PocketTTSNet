@@ -3,10 +3,25 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
+    <PackageReference Include="System.Numerics.Tensors" Version="11.0.1" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Model configs of the released models, copied from upstream pocket_tts/config. -->
+    <EmbeddedResource
+      Include="Configs\*.yaml"
+      LogicalName="PocketTTSNet.Configs.%(Filename)%(Extension)"
+    />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PocketTTSNet.Tests" />
+    <InternalsVisibleTo Include="PocketTTSNet.Benchmarks" />
   </ItemGroup>
 </Project>

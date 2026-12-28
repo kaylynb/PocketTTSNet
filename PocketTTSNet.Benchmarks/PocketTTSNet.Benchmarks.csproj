@@ -12,17 +12,5 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PocketTTSNet\PocketTTSNet.csproj" />
-    <ProjectReference Include="..\PocketTTSNet.Audio\PocketTTSNet.Audio.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Include="..\models\**">
-      <Link>models\%(RecursiveDir)%(Filename)%(Extension)</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Include="..\reference_sample.wav">
-      <Link>reference_sample.wav</Link>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
   </ItemGroup>
 </Project>
